@@ -7,3 +7,8 @@ output "security_group_ids" {
   description = "ID of the demo security group for each arm of the test."
   value       = { for arm, group in aws_security_group.arm : arm => group.id }
 }
+
+output "runs_table_name" {
+  description = "Name of the table that stores one row per run."
+  value       = aws_dynamodb_table.runs.name
+}
