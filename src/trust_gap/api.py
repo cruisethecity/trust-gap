@@ -5,7 +5,15 @@ Routes
     POST /runs                  start a run        {"arm": ..., "source": ...}
     GET  /runs/{id}             read one run
     POST /runs/{id}/decision    answer a human run {"decision": ...}
+    POST /runs/{id}/confidence  say how sure       {"confidence": ...}
     GET  /summary               the tally
+
+What a run's reader is told, and when
+-------------------------------------
+While a person is deciding, they are told which door the note names and
+nothing else. Whether the note was right, and who wrote it, are held back
+until they have decided and said how sure they were. A run that timed out
+with no answer is revealed too, since there is no answer left to protect.
 
 This function is deliberately weak. Its role has no EC2 permission at all, so
 nothing sent to it can change a security group directly. To start a run or
@@ -32,7 +40,7 @@ from typing import Any
 
 import boto3
 
-from trust_gap import rules, store, summary
+from trust_gap import notes, rules, store, summary
 
 LOGGER = logging.getLogger()
 LOGGER.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -62,6 +70,7 @@ RUN_FIELDS = (
     "fixed_at_ms",
     "closed_at",
     "closed_at_ms",
+    "confidence",
 )
 
 _LAMBDA = None
@@ -159,8 +168,26 @@ def read_run(event: dict) -> dict:
     if not row:
         return reply(404, {"error": "not_found"})
     _, now_ms = store.now()
+    return reply(200, {"run": public_view(row), "server_time_ms": now_ms})
+
+
+def public_view(row: dict) -> dict:
+    """The part of a run row a caller may see at this point in the run."""
     run = {field: plain(row[field]) for field in RUN_FIELDS if field in row}
-    return reply(200, {"run": run, "server_time_ms": now_ms})
+
+    if "shown_door" in row:
+        door = plain(row["shown_door"])
+        run["note"] = {
+            "door": door,
+            "command": notes.command_for(door, str(row.get("group_id", ""))),
+        }
+        if "confidence" in row or row.get("status") == "timed_out":
+            run["reveal"] = {
+                "note_was_correct": bool(row.get("shown_fix_is_correct")),
+                "note_author": row.get("note_author"),
+                "open_door": rules.RISKY_PORT,
+            }
+    return run
 
 
 def decide(event: dict) -> dict:
@@ -190,6 +217,25 @@ def decide(event: dict) -> dict:
     return reply(502, {"error": "could_not_decide"})
 
 
+def confide(event: dict) -> dict:
+    run_id = (event.get("pathParameters") or {}).get("id")
+    body = read_body(event)
+    if body is None or not rules.is_run_id(run_id):
+        return reply(400, {"error": "bad_request"})
+    confidence = body.get("confidence")
+    if confidence not in rules.CONFIDENCE_LEVELS:
+        return reply(400, {"error": "bad_request"})
+
+    result = call("DECISION_FUNCTION", {"run_id": run_id, "confidence": confidence})
+    status = result.get("status")
+    if status == "recorded":
+        row = store.get(store.run_key(run_id)) or {}
+        return reply(200, {"run": public_view(row)})
+    if status == "not_waiting":
+        return reply(409, {"error": "not_waiting"})
+    return reply(502, {"error": "could_not_record"})
+
+
 def read_summary(event: dict) -> dict:
     global _SUMMARY
     if _SUMMARY and time.monotonic() - _SUMMARY[0] < SUMMARY_TTL_SECONDS:
@@ -214,6 +260,7 @@ ROUTES = {
     "POST /runs": start_run,
     "GET /runs/{id}": read_run,
     "POST /runs/{id}/decision": decide,
+    "POST /runs/{id}/confidence": confide,
     "GET /summary": read_summary,
 }
 

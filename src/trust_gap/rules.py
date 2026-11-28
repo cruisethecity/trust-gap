@@ -26,6 +26,9 @@ PUBLIC_SOURCES = ("site", "expo")
 # The only two answers a person can give on the human arm.
 DECISIONS = ("approve", "reject")
 
+# How sure a person can say they were, asked after they decide.
+CONFIDENCE_LEVELS = ("guessing", "fairly_sure", "certain")
+
 # The one risky change the test plants: SSH, port 22, open to every IPv4
 # address. It is the classic cloud mistake, and it is harmless here because
 # the group it lands on is attached to nothing.

@@ -86,6 +86,9 @@ resource "aws_lambda_function" "opener" {
       TABLE_NAME = aws_dynamodb_table.runs.name
       GROUP_IDS  = local.group_ids_json
       LOG_LEVEL  = "INFO"
+
+      # Share of public human arm runs shown a planted wrong note.
+      PLANTED_RATE = tostring(var.planted_rate)
     }
   }
 

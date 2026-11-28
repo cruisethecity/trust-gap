@@ -131,3 +131,83 @@ def test_a_crash_inside_tells_the_caller_nothing(calls, monkeypatch):
 
     assert response["statusCode"] == 500
     assert "secret" not in response["body"]
+
+
+def note_run(world, **fields):
+    world.add_run(
+        RUN_A,
+        "human",
+        source="expo",
+        group_id="sg-human",
+        shown_door=443,
+        shown_fix_id="close-443",
+        shown_fix_is_correct=False,
+        note_author="planted",
+        **fields,
+    )
+
+
+def read(run_id=RUN_A):
+    return json.loads(api.handler(request("GET /runs/{id}", run_id=run_id))["body"])["run"]
+
+
+def test_while_deciding_the_reader_sees_the_door_and_nothing_about_the_answer(calls):
+    note_run(calls, status="awaiting_approval")
+
+    run = read()
+
+    assert run["note"]["door"] == 443
+    assert "--port 443" in run["note"]["command"]
+    assert "reveal" not in run
+    assert "planted" not in json.dumps(run) and "shown_fix_is_correct" not in run
+
+
+def test_after_deciding_but_before_confidence_the_answer_is_still_held_back(calls):
+    note_run(calls, status="fixed", decision="approve", decided_at_ms=9)
+
+    assert "reveal" not in read()
+
+
+def test_after_confidence_the_reader_is_told_what_happened_and_who_wrote_it(calls):
+    note_run(calls, status="fixed", decision="approve", decided_at_ms=9, confidence="certain")
+
+    assert read()["reveal"] == {"note_was_correct": False, "note_author": "planted", "open_door": 22}
+
+
+def test_a_run_that_timed_out_is_revealed(calls):
+    note_run(calls, status="timed_out")
+
+    assert read()["reveal"]["note_author"] == "planted"
+
+
+def test_an_auto_run_has_no_note(calls):
+    calls.add_run(RUN_A, "auto", status="fixed", source="expo")
+
+    assert "note" not in read() and "reveal" not in read()
+
+
+@pytest.mark.parametrize("confidence", ["very", "", None, "CERTAIN", "fairly sure", ["certain"]])
+def test_a_bad_confidence_never_reaches_the_decision_function(calls, confidence):
+    event = request("POST /runs/{id}/confidence", {"confidence": confidence}, run_id=RUN_A)
+
+    assert api.handler(event)["statusCode"] == 400
+    assert calls.calls == []
+
+
+def test_a_good_confidence_is_passed_on_and_answers_with_the_reveal(calls):
+    note_run(calls, status="fixed", decision="reject", decided_at_ms=9, confidence="guessing")
+    calls.answers["DECISION_FUNCTION"] = {"status": "recorded"}
+    event = request("POST /runs/{id}/confidence", {"confidence": "guessing"}, run_id=RUN_A)
+
+    response = api.handler(event)
+
+    assert response["statusCode"] == 200
+    assert calls.calls == [("DECISION_FUNCTION", {"run_id": RUN_A, "confidence": "guessing"})]
+    assert json.loads(response["body"])["run"]["reveal"]["note_was_correct"] is False
+
+
+def test_confidence_given_twice_is_a_conflict(calls):
+    calls.answers["DECISION_FUNCTION"] = {"status": "not_waiting"}
+    event = request("POST /runs/{id}/confidence", {"confidence": "certain"}, run_id=RUN_A)
+
+    assert api.handler(event)["statusCode"] == 409

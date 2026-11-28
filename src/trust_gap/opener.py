@@ -13,7 +13,8 @@ Steps, in this order on purpose
 -------------------------------
 1. Take the lock for the arm. If another run holds it, stop and say "busy".
 2. Write the run's row with status "opening". The row exists before the rule
-   does, so the detector can never see a rule it has no row for.
+   does, so the detector can never see a rule it has no row for. On the human
+   arm the row also records which note the person will be shown. See notes.py.
 3. Add the rule.
 4. Stamp opened_at from our own clock, read the moment AWS confirmed the
    rule was added, and set status "open".
@@ -33,7 +34,7 @@ from typing import Any
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from trust_gap import rules, store
+from trust_gap import notes, rules, store
 
 LOGGER = logging.getLogger()
 LOGGER.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -79,6 +80,12 @@ def handler(event: dict, context: Any = None) -> dict:
         log("arm busy", arm=arm)
         return {"status": "busy", "arm": arm}
 
+    # Only the human arm is shown a note. Which note is settled here, before
+    # the rule exists, and stored with the run so it cannot change later.
+    note = {}
+    if arm == "human":
+        note = notes.choose_note(source, os.environ.get("PLANTED_RATE", "0"))
+
     requested_at, requested_at_ms = store.now()
     store.table().put_item(
         Item={
@@ -90,6 +97,7 @@ def handler(event: dict, context: Any = None) -> dict:
             "status": "opening",
             "open_requested_at": requested_at,
             "open_requested_at_ms": requested_at_ms,
+            **note,
         }
     )
 

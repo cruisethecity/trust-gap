@@ -2,7 +2,7 @@
 # The public API
 #
 # The only part of the project reachable from the internet. An API Gateway
-# HTTP API with four routes, all handled by one function. See
+# HTTP API with five routes, all handled by one function. See
 # src/trust_gap/api.py for what each route accepts.
 #
 # Three layers limit what a stranger can do here:
@@ -18,10 +18,11 @@
 locals {
   # route key => requests per second, and how many may arrive in one burst.
   api_routes = {
-    "POST /runs"               = { rate = 1, burst = 2 }
-    "POST /runs/{id}/decision" = { rate = 2, burst = 4 }
-    "GET /runs/{id}"           = { rate = 10, burst = 20 }
-    "GET /summary"             = { rate = 5, burst = 10 }
+    "POST /runs"                 = { rate = 1, burst = 2 }
+    "POST /runs/{id}/decision"   = { rate = 2, burst = 4 }
+    "POST /runs/{id}/confidence" = { rate = 2, burst = 4 }
+    "GET /runs/{id}"             = { rate = 10, burst = 20 }
+    "GET /summary"               = { rate = 5, burst = 10 }
   }
 }
 

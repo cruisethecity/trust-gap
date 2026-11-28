@@ -62,3 +62,14 @@ variable "hourly_run_enabled" {
   type        = bool
   default     = true
 }
+
+variable "planted_rate" {
+  description = "Share of human arm runs from the site or the expo that are shown a planted wrong note. Trial and scheduled runs never are."
+  type        = number
+  default     = 0.3
+
+  validation {
+    condition     = var.planted_rate >= 0 && var.planted_rate <= 1
+    error_message = "The planted rate is a share between 0 and 1."
+  }
+}

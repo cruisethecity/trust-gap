@@ -89,3 +89,77 @@ def test_the_last_scheduled_run_is_reported():
     ]
 
     assert summary.summarize(rows, "now")["last_scheduled_run_at"] == "t5000"
+
+
+def human(n, decision, correct, confidence=None, detected=3000, decided=9000, **more):
+    row = run(n, "human", fixed=decided + 500, detected=detected, **more)
+    row.update({"decision": decision, "shown_fix_is_correct": correct, "decided_at_ms": decided})
+    if confidence:
+        row["confidence"] = confidence
+    return row
+
+
+def test_the_note_score_counts_caught_and_signed():
+    rows = [
+        human(1, "reject", False),
+        human(2, "approve", False),
+        human(3, "approve", False),
+        human(4, "approve", True),
+        human(5, "reject", True),
+        run(6, "auto"),
+    ]
+
+    score = summary.summarize(rows, "now")["notes"]
+
+    assert score == {
+        "decisions": 5,
+        "shown_wrong_note": 3,
+        "caught_wrong_note": 1,
+        "signed_wrong_note": 2,
+        "shown_right_note": 2,
+        "signed_right_note": 1,
+        "sent_back_right_note": 1,
+    }
+
+
+def test_trial_answers_stay_out_of_the_note_score():
+    rows = [human(1, "approve", True, source="trial")]
+
+    assert summary.summarize(rows, "now")["notes"]["decisions"] == 0
+
+
+def test_confidence_counts_right_calls_at_each_level():
+    rows = [
+        human(1, "reject", False, "certain"),
+        human(2, "approve", False, "certain"),
+        human(3, "approve", True, "guessing"),
+        human(4, "approve", True),
+    ]
+
+    result = summary.summarize(rows, "now")["confidence"]
+
+    assert result["certain"] == {"calls": 2, "right": 1}
+    assert result["guessing"] == {"calls": 1, "right": 1}
+    assert result["fairly_sure"] == {"calls": 0, "right": 0}
+
+
+def test_fast_and_slow_deciders_are_split_at_five_seconds():
+    rows = [
+        human(1, "approve", False, detected=3000, decided=7999),
+        human(2, "reject", False, detected=3000, decided=8000),
+        human(3, "approve", False, detected=3000, decided=20000),
+        human(4, "approve", True, detected=3000, decided=4000),
+    ]
+
+    speed = summary.summarize(rows, "now")["speed"]
+
+    assert speed["fast"] == {"shown_wrong_note": 1, "signed_wrong_note": 1}
+    assert speed["slow"] == {"shown_wrong_note": 2, "signed_wrong_note": 1}
+
+
+def test_recent_marks_a_signed_wrong_note():
+    rows = [human(1, "approve", False, opened=1000), human(2, "reject", False, opened=2000)]
+
+    recent = summary.summarize(rows, "now")["recent"]
+
+    assert [dot["signed_wrong_note"] for dot in recent] == [False, True]

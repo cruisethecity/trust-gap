@@ -92,3 +92,66 @@ def test_only_the_human_group_is_ever_touched(waiting):
     decision.handler({"run_id": RUN_A, "decision": "approve"})
 
     assert waiting.removed_from == ["sg-human"]
+
+
+class FakeTable:
+    """Enough of a table to check the one conditional write confidence makes."""
+
+    def __init__(self, world):
+        self.world = world
+
+    def update_item(self, Key, ExpressionAttributeValues, **_):
+        from botocore.exceptions import ClientError
+
+        row = self.world.rows.get(Key["pk"])
+        if row is None or row["arm"] != "human" or "decided_at" not in row or "confidence" in row:
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+        row["confidence"] = ExpressionAttributeValues[":confidence"]
+        row["confidence_at_ms"] = ExpressionAttributeValues[":ms"]
+
+
+@pytest.fixture
+def decided(waiting, monkeypatch):
+    from trust_gap import store
+
+    decision.handler({"run_id": RUN_A, "decision": "approve"})
+    monkeypatch.setattr(store, "table", lambda: FakeTable(waiting))
+    return waiting
+
+
+def test_confidence_is_recorded_after_a_decision(decided):
+    result = decision.handler({"run_id": RUN_A, "confidence": "fairly_sure"})
+
+    assert result["status"] == "recorded"
+    assert decided.run(RUN_A)["confidence"] == "fairly_sure"
+
+
+def test_confidence_is_recorded_once(decided):
+    decision.handler({"run_id": RUN_A, "confidence": "certain"})
+    second = decision.handler({"run_id": RUN_A, "confidence": "guessing"})
+
+    assert second["status"] == "not_waiting"
+    assert decided.run(RUN_A)["confidence"] == "certain"
+
+
+def test_confidence_before_a_decision_is_refused(waiting, monkeypatch):
+    from trust_gap import store
+
+    monkeypatch.setattr(store, "table", lambda: FakeTable(waiting))
+
+    assert decision.handler({"run_id": RUN_A, "confidence": "certain"})["status"] == "not_waiting"
+    assert "confidence" not in waiting.run(RUN_A)
+
+
+@pytest.mark.parametrize("bad", ["very", None, "", "CERTAIN", 3])
+def test_a_confidence_outside_the_list_is_refused(decided, bad):
+    assert decision.handler({"run_id": RUN_A, "confidence": bad})["status"] == "rejected"
+    assert "confidence" not in decided.run(RUN_A)
+
+
+def test_recording_confidence_never_touches_the_group(decided):
+    before = list(decided.removed_from)
+
+    decision.handler({"run_id": RUN_A, "confidence": "certain"})
+
+    assert decided.removed_from == before

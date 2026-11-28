@@ -14,6 +14,13 @@ not choose what happens to the security group. Whichever word arrives, the
 one correct fix from rules.py is run and the rule is closed. A person can be
 wrong about a fix without anything being left open because of it.
 
+A second, later call records how sure the person says they were:
+
+    {"run_id": "<32 hex characters>", "confidence": "guessing" | "fairly_sure" | "certain"}
+
+That is accepted once, and only after the decision, so the answer is given
+before the person is told whether the note was right.
+
 Steps
 -----
 1. Record the decision. This only succeeds if the run is on the human arm, is
@@ -51,6 +58,10 @@ def log(message: str, **fields: Any) -> None:
 
 def handler(event: dict, context: Any = None) -> dict:
     run_id = event.get("run_id")
+
+    if "confidence" in event:
+        return _confidence(run_id, event.get("confidence"))
+
     decision = event.get("decision")
 
     if not rules.is_run_id(run_id) or decision not in rules.DECISIONS:
@@ -116,3 +127,34 @@ def _record_decision(run_id: str, decision: str, decided_at: str, decided_at_ms:
             return False
         raise
     return True
+
+
+def _confidence(run_id: Any, confidence: Any) -> dict:
+    """Record how sure the person was. Once, and only after they decided."""
+    if not rules.is_run_id(run_id) or confidence not in rules.CONFIDENCE_LEVELS:
+        log("rejected input")
+        return {"status": "rejected", "reason": "run id or confidence not in the fixed form"}
+
+    at, at_ms = store.now()
+    try:
+        store.table().update_item(
+            Key=store.run_key(run_id),
+            UpdateExpression="SET confidence = :confidence, confidence_at = :at, confidence_at_ms = :ms",
+            ConditionExpression=(
+                "arm = :arm AND attribute_exists(decided_at) AND attribute_not_exists(confidence)"
+            ),
+            ExpressionAttributeValues={
+                ":confidence": confidence,
+                ":at": at,
+                ":ms": at_ms,
+                ":arm": ARM,
+            },
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            log("not waiting for a confidence answer", run_id=run_id)
+            return {"status": "not_waiting", "run_id": run_id}
+        raise
+
+    log("confidence recorded", run_id=run_id, confidence=confidence)
+    return {"status": "recorded", "run_id": run_id, "confidence": confidence}

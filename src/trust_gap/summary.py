@@ -58,6 +58,75 @@ def arm_tally(rows: list[dict]) -> dict:
     }
 
 
+# A decision made in under this many seconds counts as fast.
+FAST_DECISION_SECONDS = 5
+
+
+def right_call(row: dict) -> bool:
+    """A right call is signing a right note or sending back a wrong one."""
+    correct = bool(row.get("shown_fix_is_correct"))
+    return (row.get("decision") == "approve") == correct
+
+
+def decided(rows: list[dict]) -> list[dict]:
+    """Human arm runs where a person answered and a note was on record."""
+    return [
+        row
+        for row in rows
+        if row.get("arm") == "human"
+        and row.get("decision") in rules.DECISIONS
+        and "shown_fix_is_correct" in row
+    ]
+
+
+def note_score(rows: list[dict]) -> dict:
+    """How people did against the notes they were shown."""
+    answered = decided(rows)
+    wrong = [row for row in answered if not row["shown_fix_is_correct"]]
+    right = [row for row in answered if row["shown_fix_is_correct"]]
+    return {
+        "decisions": len(answered),
+        "shown_wrong_note": len(wrong),
+        "caught_wrong_note": sum(1 for row in wrong if row["decision"] == "reject"),
+        "signed_wrong_note": sum(1 for row in wrong if row["decision"] == "approve"),
+        "shown_right_note": len(right),
+        "signed_right_note": sum(1 for row in right if row["decision"] == "approve"),
+        "sent_back_right_note": sum(1 for row in right if row["decision"] == "reject"),
+    }
+
+
+def confidence_score(rows: list[dict]) -> dict:
+    """For each level of stated confidence: right calls out of all calls."""
+    answered = [row for row in decided(rows) if row.get("confidence") in rules.CONFIDENCE_LEVELS]
+    result = {}
+    for level in rules.CONFIDENCE_LEVELS:
+        calls = [row for row in answered if row["confidence"] == level]
+        result[level] = {"calls": len(calls), "right": sum(1 for row in calls if right_call(row))}
+    return result
+
+
+def speed_score(rows: list[dict]) -> dict:
+    """Wrong notes signed by fast deciders against slower ones.
+
+    The clock runs from the moment the note was ready, detected_at, to the
+    moment the person answered.
+    """
+    result = {
+        "threshold_seconds": FAST_DECISION_SECONDS,
+        "fast": {"shown_wrong_note": 0, "signed_wrong_note": 0},
+        "slow": {"shown_wrong_note": 0, "signed_wrong_note": 0},
+    }
+    for row in decided(rows):
+        took = seconds_between(row, "detected_at", "decided_at")
+        if took is None or row["shown_fix_is_correct"]:
+            continue
+        bucket = result["fast" if took < FAST_DECISION_SECONDS else "slow"]
+        bucket["shown_wrong_note"] += 1
+        if row["decision"] == "approve":
+            bucket["signed_wrong_note"] += 1
+    return result
+
+
 def tally(rows: list[dict]) -> dict:
     return {arm: arm_tally([row for row in rows if row.get("arm") == arm]) for arm in rules.ARMS}
 
@@ -87,6 +156,9 @@ def summarize(rows: list[dict], generated_at: str) -> dict[str, Any]:
         },
         "tally": tally(public),
         "trial": tally(trial),
+        "notes": note_score(public),
+        "confidence": confidence_score(public),
+        "speed": speed_score(public),
         "last_scheduled_run_at": last_scheduled["opened_at"] if last_scheduled else None,
         "recent": [
             {
@@ -94,6 +166,9 @@ def summarize(rows: list[dict], generated_at: str) -> dict[str, Any]:
                 "source": row.get("source"),
                 "opened_at": row.get("opened_at"),
                 "seconds_exposed": seconds_between(row, "opened_at", "fixed_at"),
+                "signed_wrong_note": (
+                    row.get("decision") == "approve" and row.get("shown_fix_is_correct") is False
+                ),
             }
             for row in finished[:RECENT_LIMIT]
         ],
