@@ -21,3 +21,14 @@ variable "trail_retention_days" {
   type        = number
   default     = 90
 }
+
+variable "max_open_seconds" {
+  description = "How long a planted rule may stay open before the sweeper closes it and marks the run timed out."
+  type        = number
+  default     = 180
+
+  validation {
+    condition     = var.max_open_seconds >= 30 && var.max_open_seconds <= 600
+    error_message = "Keep the limit between 30 seconds and 10 minutes."
+  }
+}

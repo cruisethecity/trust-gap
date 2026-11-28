@@ -37,3 +37,8 @@ output "decision_function_name" {
   description = "Name of the function that records a person's decision."
   value       = aws_lambda_function.decision.function_name
 }
+
+output "sweeper_function_name" {
+  description = "Name of the function that closes anything left open."
+  value       = aws_lambda_function.sweeper.function_name
+}

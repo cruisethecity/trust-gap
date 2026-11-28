@@ -122,3 +122,12 @@ def stamp(run_id: str, once: str, values: dict) -> bool:
             return False
         raise
     return True
+
+
+def get(key: dict) -> dict | None:
+    """Read one row by key, or None if it does not exist.
+
+    Reads the latest written value, not a possibly older copy, because the
+    caller is about to act on it.
+    """
+    return table().get_item(Key=key, ConsistentRead=True).get("Item")
