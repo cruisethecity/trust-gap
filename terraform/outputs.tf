@@ -42,3 +42,8 @@ output "sweeper_function_name" {
   description = "Name of the function that closes anything left open."
   value       = aws_lambda_function.sweeper.function_name
 }
+
+output "api_url" {
+  description = "Base address of the public API."
+  value       = aws_apigatewayv2_api.public.api_endpoint
+}

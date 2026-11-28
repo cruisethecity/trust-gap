@@ -18,6 +18,11 @@ ARMS = ("auto", "human")
 # for example to keep trial runs out of the public tally.
 SOURCES = ("schedule", "trial", "site", "expo")
 
+# The sources a caller on the public API may claim. "schedule" and "trial"
+# are reserved for the timer and the trial script, so a stranger cannot file
+# their runs under either.
+PUBLIC_SOURCES = ("site", "expo")
+
 # The only two answers a person can give on the human arm.
 DECISIONS = ("approve", "reject")
 

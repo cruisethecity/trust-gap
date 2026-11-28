@@ -32,3 +32,27 @@ variable "max_open_seconds" {
     error_message = "Keep the limit between 30 seconds and 10 minutes."
   }
 }
+
+variable "allowed_origins" {
+  description = "Web origins a browser may call the public API from."
+  type        = list(string)
+
+  default = [
+    "https://keenenwilkins.com",
+    "https://www.keenenwilkins.com",
+    "http://localhost:5173",
+    "http://localhost:4173",
+  ]
+}
+
+variable "budget_email" {
+  description = "Address that receives the spending alarm. Set it in terraform.tfvars, never in this file."
+  type        = string
+  sensitive   = true
+}
+
+variable "monthly_budget_usd" {
+  description = "Monthly spend, in US dollars, that the alarm watches for."
+  type        = number
+  default     = 5
+}
