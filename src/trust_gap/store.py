@@ -95,3 +95,30 @@ def release_lock(arm: str, run_id: str) -> None:
     except ClientError as error:
         if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
             raise
+
+
+def stamp(run_id: str, once: str, values: dict) -> bool:
+    """Write values onto a run's row, at most once.
+
+    The write only happens if the row exists and the attribute named by
+    `once` is not set yet. Returns False when it was skipped, which is the
+    normal result for a repeated event.
+    """
+    names = {f"#f{index}": name for index, name in enumerate(values)}
+    names["#once"] = once
+    try:
+        table().update_item(
+            Key=run_key(run_id),
+            UpdateExpression="SET "
+            + ", ".join(f"#f{index} = :v{index}" for index in range(len(values))),
+            ConditionExpression="attribute_exists(pk) AND attribute_not_exists(#once)",
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues={
+                f":v{index}": value for index, value in enumerate(values.values())
+            },
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True

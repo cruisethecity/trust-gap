@@ -32,3 +32,8 @@ output "detector_function_name" {
   description = "Name of the function that notices the rule and closes it."
   value       = aws_lambda_function.detector.function_name
 }
+
+output "decision_function_name" {
+  description = "Name of the function that records a person's decision."
+  value       = aws_lambda_function.decision.function_name
+}

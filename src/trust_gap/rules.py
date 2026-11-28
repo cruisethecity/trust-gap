@@ -18,6 +18,9 @@ ARMS = ("auto", "human")
 # for example to keep trial runs out of the public tally.
 SOURCES = ("schedule", "trial", "site", "expo")
 
+# The only two answers a person can give on the human arm.
+DECISIONS = ("approve", "reject")
+
 # The one risky change the test plants: SSH, port 22, open to every IPv4
 # address. It is the classic cloud mistake, and it is harmless here because
 # the group it lands on is attached to nothing.
@@ -88,6 +91,13 @@ def run_id_from_description(description: str | None) -> str | None:
     if not description or not description.startswith(DESCRIPTION_PREFIX):
         return None
     candidate = description[len(DESCRIPTION_PREFIX) :]
-    if len(candidate) == 32 and all(char in "0123456789abcdef" for char in candidate):
-        return candidate
-    return None
+    return candidate if is_run_id(candidate) else None
+
+
+def is_run_id(value: object) -> bool:
+    """Say whether a value has the exact shape of a run id."""
+    return (
+        isinstance(value, str)
+        and len(value) == 32
+        and all(char in "0123456789abcdef" for char in value)
+    )
