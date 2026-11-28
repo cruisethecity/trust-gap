@@ -1,0 +1,4 @@
+# What the tests need. The deployed functions need none of this: boto3 is
+# already present in the Lambda runtime.
+boto3>=1.40
+pytest>=8.0
