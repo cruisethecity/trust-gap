@@ -56,3 +56,9 @@ variable "monthly_budget_usd" {
   type        = number
   default     = 5
 }
+
+variable "hourly_run_enabled" {
+  description = "Whether the hourly automatic run is switched on."
+  type        = bool
+  default     = true
+}
