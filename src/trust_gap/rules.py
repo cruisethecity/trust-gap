@@ -47,3 +47,47 @@ def risky_permission(run_id: str) -> dict:
             }
         ],
     }
+
+
+def fix_permission() -> dict:
+    """Return the one rule the fix is allowed to remove.
+
+    This is the only fix in the project. It is built from the constants above
+    and takes no input, so nothing an event or a caller says can widen it.
+    """
+    return {
+        "IpProtocol": RISKY_PROTOCOL,
+        "FromPort": RISKY_PORT,
+        "ToPort": RISKY_PORT,
+        "IpRanges": [{"CidrIp": RISKY_CIDR}],
+    }
+
+
+def is_risky(rule: dict) -> bool:
+    """Say whether a rule read back from AWS is the planted one.
+
+    Takes one entry from EC2's list of a group's rules. Every field has to
+    match exactly. A rule on another port, or open to a narrower range, is not
+    this test's rule and is left alone.
+    """
+    return (
+        rule.get("IsEgress") is False
+        and rule.get("IpProtocol") == RISKY_PROTOCOL
+        and rule.get("FromPort") == RISKY_PORT
+        and rule.get("ToPort") == RISKY_PORT
+        and rule.get("CidrIpv4") == RISKY_CIDR
+    )
+
+
+def run_id_from_description(description: str | None) -> str | None:
+    """Pull the run id out of a rule's description, or None if it has none.
+
+    A run id is 32 lowercase hex characters. Anything else is treated as no
+    id at all, so a hand written description can never be used as a table key.
+    """
+    if not description or not description.startswith(DESCRIPTION_PREFIX):
+        return None
+    candidate = description[len(DESCRIPTION_PREFIX) :]
+    if len(candidate) == 32 and all(char in "0123456789abcdef" for char in candidate):
+        return candidate
+    return None

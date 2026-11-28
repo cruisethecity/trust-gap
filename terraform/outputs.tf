@@ -27,3 +27,8 @@ output "watcher_log_group" {
   description = "Log group holding every event the watcher matched."
   value       = aws_cloudwatch_log_group.watcher.name
 }
+
+output "detector_function_name" {
+  description = "Name of the function that notices the rule and closes it."
+  value       = aws_lambda_function.detector.function_name
+}
