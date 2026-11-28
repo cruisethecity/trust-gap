@@ -17,3 +17,13 @@ output "opener_function_name" {
   description = "Name of the function that starts a run."
   value       = aws_lambda_function.opener.function_name
 }
+
+output "trail_bucket_name" {
+  description = "Bucket the audit trail writes its log files to."
+  value       = aws_s3_bucket.trail.id
+}
+
+output "watcher_log_group" {
+  description = "Log group holding every event the watcher matched."
+  value       = aws_cloudwatch_log_group.watcher.name
+}

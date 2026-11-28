@@ -15,3 +15,9 @@ variable "log_retention_days" {
   type        = number
   default     = 30
 }
+
+variable "trail_retention_days" {
+  description = "How long audit trail log files are kept in the bucket before they are deleted."
+  type        = number
+  default     = 90
+}
