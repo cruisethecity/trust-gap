@@ -9,3 +9,9 @@ variable "project_name" {
   type        = string
   default     = "trust-gap"
 }
+
+variable "log_retention_days" {
+  description = "How long function logs are kept before AWS deletes them."
+  type        = number
+  default     = 30
+}

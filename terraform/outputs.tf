@@ -12,3 +12,8 @@ output "runs_table_name" {
   description = "Name of the table that stores one row per run."
   value       = aws_dynamodb_table.runs.name
 }
+
+output "opener_function_name" {
+  description = "Name of the function that starts a run."
+  value       = aws_lambda_function.opener.function_name
+}
