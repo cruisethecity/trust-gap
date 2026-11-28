@@ -1,0 +1,50 @@
+# terraform
+# State files record everything Terraform built, including account ids.
+# They never belong in git.
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+
+# Variable files can hold account specific values such as the alarm email.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Partial backend config, holds the account scoped bucket name.
+backend.hcl
+
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Lambda zips are built by terraform, not written by hand.
+terraform/**/.build/
+*.zip
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# node
+node_modules/
+dist/
+.vite/
+
+# local environment and editor files
+.env
+.env.local
+.env.*.local
+.DS_Store
+.idea/
+.vscode/
