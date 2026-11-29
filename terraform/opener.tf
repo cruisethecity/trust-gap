@@ -44,8 +44,8 @@ data "aws_iam_policy_document" "opener" {
     resources = local.group_arns
   }
 
-  # Put for new rows and the lock, Update to stamp times, Delete to release
-  # the lock. One table, no reads of other tables, no scans.
+  # Put for new rows and the lock, Update to stamp times and to add to the
+  # day's count of public runs, Delete to release the lock. One table, no reads of other tables, no scans.
   statement {
     sid    = "WriteRunsTable"
     effect = "Allow"
@@ -89,6 +89,11 @@ resource "aws_lambda_function" "opener" {
 
       # Share of public human arm runs shown a planted wrong note.
       PLANTED_RATE = tostring(var.planted_rate)
+
+      # The ceiling on runs started by the public in one day, and the hour
+      # of UTC the count starts again.
+      DAILY_PUBLIC_RUN_LIMIT = tostring(var.daily_public_run_limit)
+      DAY_RESET_UTC_HOUR     = tostring(var.day_reset_utc_hour)
     }
   }
 

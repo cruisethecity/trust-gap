@@ -298,3 +298,68 @@ def test_confidence_given_twice_is_a_conflict(calls):
     event = request("POST /runs/{id}/confidence", {"confidence": "certain"}, run_id=RUN_A)
 
     assert api.handler(event)["statusCode"] == 409
+
+
+# ---- the daily limit and rehearsal -------------------------------------------
+
+
+def test_a_start_refused_by_the_daily_limit_says_so(calls):
+    calls.answers["OPENER_FUNCTION"] = {"status": "capped", "arm": "auto"}
+
+    response = api.handler(request("POST /runs", {"arm": "auto", "source": "expo"}))
+
+    assert response["statusCode"] == 429
+    assert json.loads(response["body"]) == {"error": "daily_limit"}
+
+
+def test_a_pair_refused_by_the_daily_limit_says_so(calls, monkeypatch):
+    capped = {"status": "capped"}
+    pair_answers(calls, monkeypatch, {"auto": capped, "human": capped})
+
+    response = api.handler(request("POST /pairs", {"source": "expo"}))
+
+    assert response["statusCode"] == 429
+    assert json.loads(response["body"])["error"] == "daily_limit"
+
+
+def test_a_pair_that_used_the_last_of_the_allowance_reports_each_arm(calls, monkeypatch):
+    pair_answers(
+        calls,
+        monkeypatch,
+        {"auto": {"status": "open", "run_id": RUN_A}, "human": {"status": "capped"}},
+    )
+
+    response = api.handler(request("POST /pairs", {"source": "expo"}))
+
+    assert response["statusCode"] == 201
+    runs = json.loads(response["body"])["runs"]
+    assert runs["auto"]["run_id"] == RUN_A
+    assert runs["human"] == {"error": "daily_limit"}
+
+
+def test_a_rehearsal_start_is_accepted_and_filed_as_rehearsal(calls):
+    assert api.handler(request("POST /pairs", {"source": "rehearsal"}))["statusCode"] == 201
+    assert {payload["source"] for _, payload in calls.calls} == {"rehearsal"}
+
+
+class EmptyTable:
+    def scan(self, **_):
+        return {"Items": []}
+
+
+def test_the_summary_reports_todays_count_against_the_limit(calls, monkeypatch):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    monkeypatch.setenv("DAILY_PUBLIC_RUN_LIMIT", "600")
+    calls.counts["public_runs"] = 12
+
+    body = json.loads(api.handler(request("GET /summary"))["body"])
+
+    assert body["daily"] == {"public_runs": 12, "public_run_limit": 600, "reached": False}
+
+
+def test_the_summary_says_when_the_limit_is_reached(calls, monkeypatch):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    monkeypatch.setenv("DAILY_PUBLIC_RUN_LIMIT", "600")
+    calls.counts["public_runs"] = 600
+
+    assert json.loads(api.handler(request("GET /summary"))["body"])["daily"]["reached"] is True

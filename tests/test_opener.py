@@ -39,6 +39,14 @@ def test_a_busy_arm_adds_no_rule(world, monkeypatch):
     assert opener.handler({"arm": "auto", "source": "trial"}) == {"status": "busy", "arm": "auto"}
 
 
+def test_a_busy_arm_uses_none_of_the_daily_allowance(world, monkeypatch):
+    monkeypatch.setattr(store, "take_lock", lambda arm, run_id: False)
+
+    opener.handler({"arm": "auto", "source": "expo"})
+
+    assert world.counts == {}
+
+
 class Recorder:
     """Stands in for both the table and the EC2 client, and keeps what it is sent."""
 
@@ -106,3 +114,53 @@ def test_with_no_rate_set_nothing_is_planted(recorder, monkeypatch):
     opener.handler({"arm": "human", "source": "expo"})
 
     assert recorder.items[0]["note_author"] == "template"
+
+
+# ---- the daily ceiling on public runs ----------------------------------------
+
+
+@pytest.mark.parametrize("source", ["site", "expo", "rehearsal"])
+def test_a_public_run_takes_one_from_the_daily_allowance(recorder, world, source):
+    assert opener.handler({"arm": "auto", "source": source})["status"] == "open"
+    assert world.counts == {"public_runs": 1}
+
+
+@pytest.mark.parametrize("source", ["schedule", "trial"])
+def test_scheduled_and_trial_runs_are_not_counted(recorder, world, source):
+    assert opener.handler({"arm": "auto", "source": source})["status"] == "open"
+    assert world.counts == {}
+
+
+def test_at_the_daily_limit_no_rule_is_added_and_the_lock_is_given_back(recorder, world, monkeypatch):
+    monkeypatch.setenv("DAILY_PUBLIC_RUN_LIMIT", "2")
+    world.counts["public_runs"] = 2
+
+    result = opener.handler({"arm": "human", "source": "expo"})
+
+    assert result == {"status": "capped", "arm": "human"}
+    assert recorder.rules == [] and recorder.items == []
+    assert [arm for arm, _ in world.released] == ["human"]
+    assert world.counts == {"public_runs": 2}
+
+
+def test_the_daily_limit_does_not_stop_the_hourly_run(recorder, world, monkeypatch):
+    monkeypatch.setenv("DAILY_PUBLIC_RUN_LIMIT", "2")
+    world.counts["public_runs"] = 2
+
+    assert opener.handler({"arm": "auto", "source": "schedule"})["status"] == "open"
+    assert len(recorder.rules) == 1
+
+
+def test_with_no_limit_set_no_public_run_starts(recorder, world, monkeypatch):
+    monkeypatch.delenv("DAILY_PUBLIC_RUN_LIMIT")
+
+    assert opener.handler({"arm": "auto", "source": "expo"})["status"] == "capped"
+    assert recorder.rules == []
+
+
+def test_a_rehearsal_run_can_be_shown_a_planted_note(recorder, monkeypatch):
+    monkeypatch.setenv("PLANTED_RATE", "1")
+
+    opener.handler({"arm": "human", "source": "rehearsal"})
+
+    assert recorder.items[0]["note_author"] == "planted"

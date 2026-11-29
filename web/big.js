@@ -114,7 +114,14 @@
       : "Each bar will show the share of right calls at that level of confidence, once people have played.";
   }
 
-  function drawLastRun(lastAt, generatedAt) {
+  function drawLastRun(lastAt, generatedAt, daily) {
+    // When the day's ceiling on public runs is reached, that is the line
+    // that matters: it explains why the doors on the other screen stay shut.
+    if (daily && daily.reached) {
+      $("lastRun").textContent = "Today's limit of " + daily.public_run_limit +
+        " runs has been reached. The automatic test still runs every hour.";
+      return;
+    }
     if (!lastAt) { $("lastRun").textContent = "The automatic test runs every hour."; return; }
     var minutes = Math.max(0, Math.round((new Date(generatedAt) - new Date(lastAt)) / 60000));
     var next = 60 - (minutes % 60);
@@ -127,7 +134,7 @@
     drawTypical("human", summary.tally.human.seconds_exposed);
     drawDots(summary.recent);
     drawConfidence(summary.notes, summary.confidence);
-    drawLastRun(summary.last_scheduled_run_at, summary.generated_at);
+    drawLastRun(summary.last_scheduled_run_at, summary.generated_at, summary.daily);
   }
 
   function clockTime(iso) {

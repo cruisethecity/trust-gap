@@ -5,7 +5,7 @@
 # HTTP API with six routes, all handled by one function. See
 # src/trust_gap/api.py for what each route accepts.
 #
-# Three layers limit what a stranger can do here:
+# Four layers limit what a stranger can do here:
 #
 # 1. Throttling. Each route has its own request rate, set below. Starting a
 #    run is the tightest.
@@ -13,6 +13,8 @@
 #    and the decision function and read the runs table. Nothing else.
 # 3. The opener and the decision function check their input again, and the
 #    lock allows one run per arm at a time.
+# 4. A ceiling on runs per day, kept by the opener, and a ceiling on how many
+#    copies of the API function may run at once.
 ###############################################################################
 
 locals {
@@ -99,12 +101,22 @@ resource "aws_lambda_function" "api" {
   timeout     = 20
   memory_size = 256
 
+  # A hard ceiling on how many copies of this function run at once. However
+  # hard the public API is hit, it cannot run more than this, and it cannot
+  # crowd out anything else in the account.
+  reserved_concurrent_executions = var.api_max_concurrency
+
   environment {
     variables = {
       TABLE_NAME        = aws_dynamodb_table.runs.name
       OPENER_FUNCTION   = aws_lambda_function.opener.function_name
       DECISION_FUNCTION = aws_lambda_function.decision.function_name
       LOG_LEVEL         = "INFO"
+
+      # Read only here, to report today's count against the ceiling. The
+      # opener is what enforces it.
+      DAILY_PUBLIC_RUN_LIMIT = tostring(var.daily_public_run_limit)
+      DAY_RESET_UTC_HOUR     = tostring(var.day_reset_utc_hour)
     }
   }
 

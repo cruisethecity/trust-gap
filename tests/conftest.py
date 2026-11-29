@@ -43,6 +43,7 @@ class World:
         self.released: list[tuple[str, str]] = []
         self.now_ms = 1_000_000
         self.fix_works = True
+        self.counts: dict[str, int] = {}
 
     def add_run(self, run_id: str, arm: str, **fields) -> None:
         self.rows[f"RUN#{run_id}"] = {"run_id": run_id, "arm": arm, **fields}
@@ -57,6 +58,7 @@ def world(monkeypatch) -> World:
     monkeypatch.setenv("GROUP_IDS", json.dumps(GROUPS))
     monkeypatch.setenv("TABLE_NAME", "test-table")
     monkeypatch.setenv("MAX_OPEN_SECONDS", "180")
+    monkeypatch.setenv("DAILY_PUBLIC_RUN_LIMIT", "600")
 
     def planted_rules(group_id):
         return [rule for rule in world.group_rules[group_id] if rules.is_risky(rule)]
@@ -79,6 +81,14 @@ def world(monkeypatch) -> World:
     def now():
         return f"t{world.now_ms}", world.now_ms
 
+    def take_from_allowance(kind, limit):
+        if world.counts.get(kind, 0) >= limit:
+            return False
+        world.counts[kind] = world.counts.get(kind, 0) + 1
+        return True
+
+    monkeypatch.setattr(store, "take_from_allowance", take_from_allowance)
+    monkeypatch.setattr(store, "used_today", lambda kind: world.counts.get(kind, 0))
     monkeypatch.setattr(fix, "planted_rules", planted_rules)
     monkeypatch.setattr(fix, "remove_planted_rule", remove_planted_rule)
     monkeypatch.setattr(store, "stamp", stamp)

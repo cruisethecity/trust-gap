@@ -6,5 +6,12 @@ window.TRUST_GAP = {
   source: "expo",
 };
 
+// Practice mode. Open play.html?rehearsal and every run is filed as a
+// rehearsal: real, stored, and left out of every figure the screens show.
+if (/[?&]rehearsal\b/.test(window.location.search)) {
+  window.TRUST_GAP.source = "rehearsal";
+  window.TRUST_GAP.rehearsal = true;
+}
+
 // Shown on the big screen next to the code people can scan.
 window.TRUST_GAP.repo = "github.com/cruisethecity/trust-gap";

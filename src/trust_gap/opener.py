@@ -12,6 +12,9 @@ read. The rule itself comes from rules.py and cannot be changed by the caller.
 Steps, in this order on purpose
 -------------------------------
 1. Take the lock for the arm. If another run holds it, stop and say "busy".
+   Then, for a run asked for through the public API, take one from today's
+   allowance. If none is left, give the lock back and say "capped". Runs from
+   the timer and the trial script are not counted.
 2. Write the run's row with status "opening". The row exists before the rule
    does, so the detector can never see a rule it has no row for. On the human
    arm the row also records which note the person will be shown. See notes.py.
@@ -79,6 +82,15 @@ def handler(event: dict, context: Any = None) -> dict:
     if not store.take_lock(arm, run_id):
         log("arm busy", arm=arm)
         return {"status": "busy", "arm": arm}
+
+    # A daily ceiling on runs started by the public. Checked after the lock so
+    # that a press refused as busy does not use up any of the allowance.
+    if source in rules.PUBLIC_SOURCES:
+        limit = int(os.environ.get("DAILY_PUBLIC_RUN_LIMIT", "0"))
+        if not store.take_from_allowance(rules.PUBLIC_RUN_COUNT, limit):
+            store.release_lock(arm, run_id)
+            log("daily limit reached", arm=arm, source=source)
+            return {"status": "capped", "arm": arm}
 
     # Only the human arm is shown a note. Which note is settled here, before
     # the rule exists, and stored with the run so it cannot change later.

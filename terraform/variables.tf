@@ -73,3 +73,31 @@ variable "planted_rate" {
     error_message = "The planted rate is a share between 0 and 1."
   }
 }
+
+variable "daily_public_run_limit" {
+  description = "Most runs the public API may start in one day. Each press of the screen is two runs. Scheduled and trial runs are not counted."
+  type        = number
+  default     = 600
+
+  validation {
+    condition     = var.daily_public_run_limit >= 0 && floor(var.daily_public_run_limit) == var.daily_public_run_limit
+    error_message = "The daily limit is a whole number, zero or more."
+  }
+}
+
+variable "day_reset_utc_hour" {
+  description = "Hour of UTC at which the daily count starts again. 6 is midnight US Central Standard Time."
+  type        = number
+  default     = 6
+
+  validation {
+    condition     = contains(range(0, 24), var.day_reset_utc_hour)
+    error_message = "The reset hour is a whole number from 0 to 23."
+  }
+}
+
+variable "api_max_concurrency" {
+  description = "Most copies of the public API function that may run at the same moment."
+  type        = number
+  default     = 20
+}

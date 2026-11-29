@@ -16,12 +16,22 @@ ARMS = ("auto", "human")
 
 # Where a run came from. Stored on the row so the numbers can be split later,
 # for example to keep trial runs out of the public tally.
-SOURCES = ("schedule", "trial", "site", "expo")
+SOURCES = ("schedule", "trial", "site", "expo", "rehearsal")
 
 # The sources a caller on the public API may claim. "schedule" and "trial"
 # are reserved for the timer and the trial script, so a stranger cannot file
 # their runs under either.
-PUBLIC_SOURCES = ("site", "expo")
+#
+# "rehearsal" is for practice presses on the real screens. Those runs are
+# real and are stored, but they are left out of every figure the screens
+# show, so practising cannot move the score.
+PUBLIC_SOURCES = ("site", "expo", "rehearsal")
+
+# Sources whose runs are kept out of the public figures.
+UNSCORED_SOURCES = ("trial", "rehearsal")
+
+# The name today's count of runs started by the public is kept under.
+PUBLIC_RUN_COUNT = "public_runs"
 
 # The only two answers a person can give on the human arm.
 DECISIONS = ("approve", "reject")

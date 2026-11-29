@@ -7,6 +7,9 @@ of runs it rests on, so a small sample always looks like a small sample.
 Trial runs are counted separately and kept out of the main tally. In a trial
 a script answers the human arm, so mixing those in would pass off scripted
 answers as people's.
+
+Rehearsal runs are practice presses on the real screens. They are counted in
+runs_by_source and appear nowhere else.
 """
 
 from __future__ import annotations
@@ -162,7 +165,7 @@ def summarize(rows: list[dict], generated_at: str, now_ms: int | None = None) ->
     are settled enough to count. See is_settled.
     """
     runs = [row for row in rows if str(row.get("pk", "")).startswith("RUN#")]
-    public = [row for row in runs if row.get("source") != "trial"]
+    public = [row for row in runs if row.get("source") not in rules.UNSCORED_SOURCES]
     trial = [row for row in runs if row.get("source") == "trial"]
 
     finished = [

@@ -7,7 +7,10 @@ Routes
     GET  /runs/{id}             read one run
     POST /runs/{id}/decision    answer a human run {"decision": ...}
     POST /runs/{id}/confidence  say how sure       {"confidence": ...}
-    GET  /summary               the tally
+    GET  /summary               the tally, and today's count against the daily limit
+
+A start refused because the day's limit on public runs is used up is answered
+with 429 and {"error": "daily_limit"}.
 
 What a run's reader is told, and when
 -------------------------------------
@@ -159,6 +162,8 @@ def start_run(event: dict) -> dict:
         )
     if status == "busy":
         return reply(409, {"error": "busy", "arm": arm})
+    if status == "capped":
+        return reply(429, {"error": "daily_limit"})
     return reply(502, {"error": "could_not_start"})
 
 
@@ -206,6 +211,8 @@ def start_pair(event: dict) -> dict:
             }
         elif result.get("status") == "busy":
             runs[arm] = {"error": "busy"}
+        elif result.get("status") == "capped":
+            runs[arm] = {"error": "daily_limit"}
         else:
             runs[arm] = {"error": "could_not_start"}
 
@@ -213,6 +220,8 @@ def start_pair(event: dict) -> dict:
         return reply(201, {"runs": runs})
     if all(run["error"] == "busy" for run in runs.values()):
         return reply(409, {"error": "busy", "runs": runs})
+    if any(run["error"] == "daily_limit" for run in runs.values()):
+        return reply(429, {"error": "daily_limit", "runs": runs})
     return reply(502, {"error": "could_not_start", "runs": runs})
 
 
@@ -308,8 +317,20 @@ def read_summary(event: dict) -> dict:
 
     generated_at, now_ms = store.now()
     body = json.loads(json.dumps(summary.summarize(rows, generated_at, now_ms), default=plain))
+    body["daily"] = daily_allowance()
     _SUMMARY = (time.monotonic(), body)
     return reply(200, body)
+
+
+def daily_allowance() -> dict:
+    """Today's count of runs started by the public, against the ceiling.
+
+    Read from the counter the opener keeps, so the screens can say the limit
+    has been reached without anyone having to press and be refused.
+    """
+    limit = int(os.environ.get("DAILY_PUBLIC_RUN_LIMIT", "0"))
+    used = store.used_today(rules.PUBLIC_RUN_COUNT)
+    return {"public_runs": used, "public_run_limit": limit, "reached": used >= limit}
 
 
 ROUTES = {

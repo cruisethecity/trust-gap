@@ -2,14 +2,15 @@
 
 One table holds two kinds of row, told apart by the start of the key:
 
-    RUN#<run id>   one row per run of the test
-    LOCK#<arm>     present only while a run is using that arm's group
+    RUN#<run id>         one row per run of the test
+    LOCK#<arm>           present only while a run is using that arm's group
+    COUNT#<kind>#<day>   how many of one kind of thing have happened that day
 """
 
 from __future__ import annotations
 
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import boto3
 from botocore.exceptions import ClientError
@@ -131,3 +132,54 @@ def get(key: dict) -> dict | None:
     caller is about to act on it.
     """
     return table().get_item(Key=key, ConsistentRead=True).get("Item")
+
+
+# ---- daily allowances -------------------------------------------------------
+
+
+def day_of(at_ms: int) -> str:
+    """The date a moment belongs to, for daily counting.
+
+    A counting day starts at a fixed hour of UTC, set by DAY_RESET_UTC_HOUR.
+    The default is 6, which is midnight US Central Standard Time. A fixed
+    hour is used on purpose: it needs no time zone data and it cannot shift.
+    The cost is that during daylight saving the day starts at 1 am Central.
+    """
+    reset_hour = int(os.environ.get("DAY_RESET_UTC_HOUR", "6"))
+    moment = datetime.fromtimestamp(at_ms / 1000, UTC) - timedelta(hours=reset_hour)
+    return moment.date().isoformat()
+
+
+def count_key(kind: str, day: str) -> dict:
+    return {"pk": f"COUNT#{kind}#{day}"}
+
+
+def take_from_allowance(kind: str, limit: int) -> bool:
+    """Use one unit of today's allowance for `kind`, if any is left.
+
+    Returns True if the count went up by one, False if today's count has
+    already reached the limit. The check and the add are one step inside
+    DynamoDB, so two callers arriving together cannot both take the last one.
+    """
+    if limit <= 0:
+        return False
+    _, now_ms = now()
+    try:
+        table().update_item(
+            Key=count_key(kind, day_of(now_ms)),
+            UpdateExpression="ADD used :one",
+            ConditionExpression="attribute_not_exists(used) OR used < :limit",
+            ExpressionAttributeValues={":one": 1, ":limit": limit},
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
+
+
+def used_today(kind: str) -> int:
+    """How much of today's allowance for `kind` has been used."""
+    _, now_ms = now()
+    row = table().get_item(Key=count_key(kind, day_of(now_ms))).get("Item") or {}
+    return int(row.get("used", 0))

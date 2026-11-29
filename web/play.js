@@ -86,6 +86,9 @@
   }
 
   function setStatus(text) {
+    // In practice mode the label is always up, so nobody mistakes a
+    // rehearsal for a scored run.
+    text = text || (TG.config.rehearsal ? "Rehearsal. These runs are not counted in the score." : "");
     $("status").textContent = text || "";
     $("status").hidden = !text;
   }
@@ -211,11 +214,11 @@
     TG.call("POST", "/pairs", { source: TG.config.source }).then(function (answer) {
       var runs = (answer.body && answer.body.runs) || {};
       var auto = runs.auto || {}, human = runs.human || {};
-      if (answer.status !== 201) { return failStart(answer.status); }
+      if (answer.status !== 201) { return failStart(answer.status, answer.body.error); }
 
       // Only the machine's run started. It closes itself with nobody
       // watching, so there is nothing to play. Say so and let them retry.
-      if (!human.run_id) { return failStart(409); }
+      if (!human.run_id) { return failStart(human.error === "daily_limit" ? 429 : 409, human.error); }
 
       // Your run started. Play it, with or without the machine's.
       state.machineId = auto.run_id || null;
@@ -227,10 +230,13 @@
     });
   }
 
-  function failStart(status) {
+  var LIMIT_MESSAGE = "Today's limit on runs has been reached, so the doors stay shut. The numbers are still live. It starts again at midnight Central.";
+
+  function failStart(status, error) {
     state.busy = false;
     $("btnOpen").disabled = false;
     $("btnOpen").textContent = "Open both doors";
+    if (error === "daily_limit") { return startMessage(LIMIT_MESSAGE); }
     if (status === 409) { return startMessage("The doors are in use right now. Give it a few seconds and try again."); }
     if (status === 429 || status === 503) { return startMessage("Too many people at once. Give it a few seconds and try again."); }
     if (status === 0) { return startMessage("Cannot reach the cloud from here. Check the connection and try again."); }
@@ -267,6 +273,10 @@
   function refreshScore() {
     TG.call("GET", "/summary").then(function (answer) {
       if (answer.status !== 200) { return; }
+      // Say the daily limit is reached before anyone presses and is refused.
+      if (state.view === "vStart" && !state.busy && answer.body.daily && answer.body.daily.reached) {
+        startMessage(LIMIT_MESSAGE);
+      }
       var notes = answer.body.notes;
       if (!notes.decisions) {
         $("score").textContent = "Nobody has played yet. Be the first.";
@@ -314,6 +324,7 @@
 
   TG.fitStage();
   reset();
+  setStatus("");
   refreshScore();
   pollTimer = setInterval(poll, POLL_MS);
   setInterval(refreshScore, SCORE_MS);

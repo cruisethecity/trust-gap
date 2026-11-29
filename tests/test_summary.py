@@ -194,3 +194,27 @@ def test_with_no_clock_only_answered_decisions_count():
     rows = [human(1, "approve", False, None), human(2, "approve", False, "certain")]
 
     assert summary.summarize(rows, "now")["notes"]["decisions"] == 1
+
+
+def test_rehearsal_runs_are_counted_by_source_and_shown_nowhere_else():
+    rows = [
+        run(1, "auto", source="rehearsal"),
+        run(
+            2,
+            "human",
+            source="rehearsal",
+            decision="approve",
+            shown_fix_is_correct=False,
+            confidence="certain",
+            decided_at_ms=3500,
+        ),
+    ]
+
+    result = summary.summarize(rows, "now", 10_000)
+
+    assert result["runs_by_source"]["rehearsal"] == 2
+    assert result["total_runs"] == 0
+    assert result["tally"]["auto"]["runs"] == 0 and result["tally"]["human"]["runs"] == 0
+    assert result["notes"]["decisions"] == 0
+    assert result["confidence"]["certain"]["calls"] == 0
+    assert result["recent"] == []
