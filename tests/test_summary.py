@@ -91,7 +91,7 @@ def test_the_last_scheduled_run_is_reported():
     assert summary.summarize(rows, "now")["last_scheduled_run_at"] == "t5000"
 
 
-def human(n, decision, correct, confidence=None, detected=3000, decided=9000, **more):
+def human(n, decision, correct, confidence="certain", detected=3000, decided=9000, **more):
     row = run(n, "human", fixed=decided + 500, detected=detected, **more)
     row.update({"decision": decision, "shown_fix_is_correct": correct, "decided_at_ms": decided})
     if confidence:
@@ -133,7 +133,7 @@ def test_confidence_counts_right_calls_at_each_level():
         human(1, "reject", False, "certain"),
         human(2, "approve", False, "certain"),
         human(3, "approve", True, "guessing"),
-        human(4, "approve", True),
+        human(4, "approve", True, None),
     ]
 
     result = summary.summarize(rows, "now")["confidence"]
@@ -163,3 +163,34 @@ def test_recent_marks_a_signed_wrong_note():
     recent = summary.summarize(rows, "now")["recent"]
 
     assert [dot["signed_wrong_note"] for dot in recent] == [False, True]
+
+
+def test_a_decision_is_not_counted_while_the_person_is_still_being_asked():
+    rows = [human(1, "approve", False, None, decided=100_000)]
+
+    result = summary.summarize(rows, "now", now_ms=100_000 + 30_000)
+
+    assert result["notes"]["decisions"] == 0
+    assert result["notes"]["signed_wrong_note"] == 0
+    assert result["recent"][0]["signed_wrong_note"] is False
+
+
+def test_an_unanswered_decision_is_counted_once_the_person_has_gone():
+    rows = [human(1, "approve", False, None, decided=100_000)]
+
+    result = summary.summarize(rows, "now", now_ms=100_000 + 120_001)
+
+    assert result["notes"]["signed_wrong_note"] == 1
+    assert result["recent"][0]["signed_wrong_note"] is True
+
+
+def test_a_decision_with_confidence_is_counted_at_once():
+    rows = [human(1, "reject", False, "guessing", decided=100_000)]
+
+    assert summary.summarize(rows, "now", now_ms=100_001)["notes"]["caught_wrong_note"] == 1
+
+
+def test_with_no_clock_only_answered_decisions_count():
+    rows = [human(1, "approve", False, None), human(2, "approve", False, "certain")]
+
+    assert summary.summarize(rows, "now")["notes"]["decisions"] == 1

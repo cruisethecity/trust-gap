@@ -68,20 +68,44 @@ def right_call(row: dict) -> bool:
     return (row.get("decision") == "approve") == correct
 
 
-def decided(rows: list[dict]) -> list[dict]:
-    """Human arm runs where a person answered and a note was on record."""
+# A decision with no confidence answer is counted after this long. By then
+# the person has left the screen, so counting it can no longer tell them
+# whether their note was right before they have said how sure they were.
+UNANSWERED_COUNTS_AFTER_MS = 120_000
+
+
+def is_settled(row: dict, now_ms: int | None) -> bool:
+    """Say whether a decision may be counted in public figures yet.
+
+    The score is on screen while a person is still being asked how sure they
+    are. If their decision were counted the moment they made it, the score
+    would tick over and give the answer away. So a decision counts once the
+    confidence answer is in, or once enough time has passed without one.
+    """
+    if "confidence" in row:
+        return True
+    decided_at = row.get("decided_at_ms")
+    if now_ms is None or decided_at is None:
+        return False
+    return now_ms - int(decided_at) > UNANSWERED_COUNTS_AFTER_MS
+
+
+def decided(rows: list[dict], now_ms: int | None = None) -> list[dict]:
+    """Human arm runs where a person answered, a note was on record, and the
+    decision is settled enough to count."""
     return [
         row
         for row in rows
         if row.get("arm") == "human"
         and row.get("decision") in rules.DECISIONS
         and "shown_fix_is_correct" in row
+        and is_settled(row, now_ms)
     ]
 
 
-def note_score(rows: list[dict]) -> dict:
+def note_score(rows: list[dict], now_ms: int | None = None) -> dict:
     """How people did against the notes they were shown."""
-    answered = decided(rows)
+    answered = decided(rows, now_ms)
     wrong = [row for row in answered if not row["shown_fix_is_correct"]]
     right = [row for row in answered if row["shown_fix_is_correct"]]
     return {
@@ -95,9 +119,9 @@ def note_score(rows: list[dict]) -> dict:
     }
 
 
-def confidence_score(rows: list[dict]) -> dict:
+def confidence_score(rows: list[dict], now_ms: int | None = None) -> dict:
     """For each level of stated confidence: right calls out of all calls."""
-    answered = [row for row in decided(rows) if row.get("confidence") in rules.CONFIDENCE_LEVELS]
+    answered = [row for row in decided(rows, now_ms) if row.get("confidence") in rules.CONFIDENCE_LEVELS]
     result = {}
     for level in rules.CONFIDENCE_LEVELS:
         calls = [row for row in answered if row["confidence"] == level]
@@ -105,7 +129,7 @@ def confidence_score(rows: list[dict]) -> dict:
     return result
 
 
-def speed_score(rows: list[dict]) -> dict:
+def speed_score(rows: list[dict], now_ms: int | None = None) -> dict:
     """Wrong notes signed by fast deciders against slower ones.
 
     The clock runs from the moment the note was ready, detected_at, to the
@@ -116,7 +140,7 @@ def speed_score(rows: list[dict]) -> dict:
         "fast": {"shown_wrong_note": 0, "signed_wrong_note": 0},
         "slow": {"shown_wrong_note": 0, "signed_wrong_note": 0},
     }
-    for row in decided(rows):
+    for row in decided(rows, now_ms):
         took = seconds_between(row, "detected_at", "decided_at")
         if took is None or row["shown_fix_is_correct"]:
             continue
@@ -131,8 +155,12 @@ def tally(rows: list[dict]) -> dict:
     return {arm: arm_tally([row for row in rows if row.get("arm") == arm]) for arm in rules.ARMS}
 
 
-def summarize(rows: list[dict], generated_at: str) -> dict[str, Any]:
-    """Build the whole summary from every run row in the table."""
+def summarize(rows: list[dict], generated_at: str, now_ms: int | None = None) -> dict[str, Any]:
+    """Build the whole summary from every run row in the table.
+
+    now_ms is the current time. It is only used to decide which decisions
+    are settled enough to count. See is_settled.
+    """
     runs = [row for row in rows if str(row.get("pk", "")).startswith("RUN#")]
     public = [row for row in runs if row.get("source") != "trial"]
     trial = [row for row in runs if row.get("source") == "trial"]
@@ -156,9 +184,9 @@ def summarize(rows: list[dict], generated_at: str) -> dict[str, Any]:
         },
         "tally": tally(public),
         "trial": tally(trial),
-        "notes": note_score(public),
-        "confidence": confidence_score(public),
-        "speed": speed_score(public),
+        "notes": note_score(public, now_ms),
+        "confidence": confidence_score(public, now_ms),
+        "speed": speed_score(public, now_ms),
         "last_scheduled_run_at": last_scheduled["opened_at"] if last_scheduled else None,
         "recent": [
             {
@@ -167,7 +195,9 @@ def summarize(rows: list[dict], generated_at: str) -> dict[str, Any]:
                 "opened_at": row.get("opened_at"),
                 "seconds_exposed": seconds_between(row, "opened_at", "fixed_at"),
                 "signed_wrong_note": (
-                    row.get("decision") == "approve" and row.get("shown_fix_is_correct") is False
+                    row.get("decision") == "approve"
+                    and row.get("shown_fix_is_correct") is False
+                    and is_settled(row, now_ms)
                 ),
             }
             for row in finished[:RECENT_LIMIT]

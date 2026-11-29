@@ -250,8 +250,8 @@ def read_summary(event: dict) -> dict:
             break
         scan = {"ExclusiveStartKey": page["LastEvaluatedKey"]}
 
-    generated_at, _ = store.now()
-    body = json.loads(json.dumps(summary.summarize(rows, generated_at), default=plain))
+    generated_at, now_ms = store.now()
+    body = json.loads(json.dumps(summary.summarize(rows, generated_at, now_ms), default=plain))
     _SUMMARY = (time.monotonic(), body)
     return reply(200, body)
 
