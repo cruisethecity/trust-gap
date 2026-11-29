@@ -4,6 +4,8 @@ Usage
 -----
     .venv/bin/python scripts/score_ai.py --dry-run     # print the cases, call nothing
     .venv/bin/python scripts/score_ai.py               # ask the model, store the results
+    .venv/bin/python scripts/score_ai.py --batch <name> --cases 13-20
+                                                       # finish a batch that was cut short
 
 Each case is a made up finding with a known right answer. The finding is sent
 to the model through the same code the live system uses, with the same
@@ -13,6 +15,11 @@ opened for any of this, and nothing the model says is carried out.
 Each answer is stored as one row, CASE#<batch>#<case number>, so the summary
 can report the model's score with the count it rests on. A batch is one run
 of this script, named by the time it started. Old batches are kept.
+
+A new account may only call the model a few times a minute, so the script
+pauses between cases. A case that was refused for that reason never reached
+the model. It can be sent later into the same batch with --batch and --cases,
+so that every case is still asked exactly once.
 
 A case the model failed is reported as it happened. Nothing is rerun to get a
 better number, and the stated confidence is stored exactly as the model gave
@@ -24,6 +31,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -46,6 +54,9 @@ def main() -> int:
     parser.add_argument("--table", default="trust-gap-runs")
     parser.add_argument("--region", default="us-east-1")
     parser.add_argument("--dry-run", action="store_true", help="print the cases and call nothing")
+    parser.add_argument("--pause", type=float, default=7.0, help="seconds to wait between cases")
+    parser.add_argument("--batch", help="add to this existing batch instead of starting a new one")
+    parser.add_argument("--cases", help="only these case numbers, as first-last, for example 13-20")
     args = parser.parse_args()
 
     if args.dry_run:
@@ -62,11 +73,18 @@ def main() -> int:
 
     table = boto3.resource("dynamodb", region_name=args.region).Table(args.table)
     started = datetime.now(UTC)
-    batch = started.strftime("%Y-%m-%dT%H:%M:%SZ")
+    batch = args.batch or started.strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"model {args.model}\nbatch {batch}\n")
 
+    chosen = CASES
+    if args.cases:
+        first, last = (int(part) for part in args.cases.split("-"))
+        chosen = tuple(case for case in CASES if first <= case["id"] <= last)
+
     right = answered = 0
-    for case in CASES:
+    for index, case in enumerate(chosen):
+        if index:
+            time.sleep(args.pause)
         result = ai.ask(case["finding"])
         fields = ai.run_fields(result, right_door=case["right_door"])
         table.put_item(
@@ -94,7 +112,7 @@ def main() -> int:
         else:
             print(f"{case['id']:>2}  {case['kind']:<10}  no usable answer ({result['status']} {result.get('reason', '')})")
 
-    print(f"\nnamed the right door on {right} of {answered} answers, from {len(CASES)} cases")
+    print(f"\nnamed the right door on {right} of {answered} answers, from {len(chosen)} cases sent")
     return 0
 
 

@@ -79,7 +79,42 @@
     });
   }
 
-  function drawConfidence(notes, confidence) {
+  // One labelled bar: a name, "right of total", and the share filled in.
+  function levelRow(label, right, total, color) {
+    var wrap = element("div");
+    wrap.style.cssText = "display:flex; flex-direction:column; gap:6px";
+    var head = element("div");
+    head.style.cssText = "display:flex; justify-content:space-between; gap:12px";
+    var name = element("p", "", label);
+    name.style.cssText = "font-size:18px; font-weight:600";
+    var count = element("p", "mono muted", total ? right + " of " + total : "none yet");
+    count.style.cssText = "font-size:17px; white-space:nowrap";
+    head.appendChild(name);
+    head.appendChild(count);
+    var bar = element("div", "bar");
+    var fill = element("div");
+    fill.style.width = total ? Math.round(right / total * 100) + "%" : "0%";
+    if (color) { fill.style.background = color; }
+    bar.appendChild(fill);
+    wrap.appendChild(head);
+    wrap.appendChild(bar);
+    return wrap;
+  }
+
+  // The AI's answers, grouped by how sure it said it was, in its own words.
+  // Live notes are used once there are any. Until then, the scored test
+  // cases. The two are never mixed, and the note under the bars says which.
+  // Nothing is drawn until the AI has really answered something.
+  var AI_ROWS = 2;
+
+  function aiSource(ai) {
+    if (!ai) { return null; }
+    if (ai.live && ai.live.answers) { return { tally: ai.live, words: "live notes" }; }
+    if (ai.cases && ai.cases.answers) { return { tally: ai.cases, words: "test cases" }; }
+    return null;
+  }
+
+  function drawConfidence(notes, confidence, ai) {
     $("score").textContent = notes.shown_wrong_note
       ? TG.plural(notes.caught_wrong_note, "person", "people") + " caught a wrong note. " +
         notes.signed_wrong_note + " signed one."
@@ -91,27 +126,27 @@
     LEVELS.forEach(function (level) {
       var tally = confidence[level[0]];
       answered += tally.calls;
-      var wrap = element("div");
-      wrap.style.cssText = "display:flex; flex-direction:column; gap:6px";
-      var head = element("div");
-      head.style.cssText = "display:flex; justify-content:space-between; gap:12px";
-      var name = element("p", "", level[1]);
-      name.style.cssText = "font-size:18px; font-weight:600";
-      var count = element("p", "mono muted", tally.calls ? tally.right + " of " + tally.calls : "none yet");
-      count.style.fontSize = "17px";
-      head.appendChild(name);
-      head.appendChild(count);
-      var bar = element("div", "bar");
-      var fill = element("div");
-      fill.style.width = tally.calls ? Math.round(tally.right / tally.calls * 100) + "%" : "0%";
-      bar.appendChild(fill);
-      wrap.appendChild(head);
-      wrap.appendChild(bar);
-      box.appendChild(wrap);
+      box.appendChild(levelRow(level[1], tally.right, tally.calls));
     });
-    $("levelsNote").textContent = answered
+
+    var source = aiSource(ai);
+    var aiNote = "";
+    if (source) {
+      var groups = source.tally.by_stated_confidence;
+      groups.slice(0, AI_ROWS).forEach(function (group) {
+        box.appendChild(levelRow("The AI, " + group.stated + " percent sure",
+          group.right, group.answers, "#2997ff"));
+      });
+      aiNote = " Blue: the AI named the right door on " + source.tally.named_the_right_door +
+        " of " + source.tally.answers + " " + source.words + ".";
+    }
+
+    var peopleNote = answered
       ? "Each bar is the share of right calls at that level of confidence. If people knew what they knew, the bars would climb."
       : "Each bar will show the share of right calls at that level of confidence, once people have played.";
+    // With the AI's bars in the card there is less room, so say it shorter.
+    if (source) { peopleNote = "Each bar is the share of right calls at that level of confidence."; }
+    $("levelsNote").textContent = peopleNote + aiNote;
   }
 
   function drawLastRun(lastAt, generatedAt, daily, aiEnabled) {
@@ -138,7 +173,7 @@
     drawTypical("auto", summary.tally.auto.seconds_exposed);
     drawTypical("human", summary.tally.human.seconds_exposed);
     drawDots(summary.recent);
-    drawConfidence(summary.notes, summary.confidence);
+    drawConfidence(summary.notes, summary.confidence, summary.ai);
     drawLastRun(summary.last_scheduled_run_at, summary.generated_at, summary.daily,
       !!(summary.ai && summary.ai.enabled));
   }
