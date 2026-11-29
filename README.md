@@ -153,6 +153,7 @@ src/trust_gap/     the Lambda code, one package, one handler per function
   summary.py       turns stored runs into the figures on the screens
   store.py, fix.py table and security group access
 terraform/         every AWS resource, one file per piece
+  bootstrap/       the bucket that holds Terraform's record of what it built
 tests/             285 unit tests, none of which talk to AWS
 scripts/           the trial, and the model's 20 scored cases
 web/               the two screens, plain HTML, CSS and JavaScript
@@ -171,12 +172,20 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
-**Deploy.**
+**Deploy.** Terraform keeps a record of everything it built, called its
+state. Here that record lives in an S3 bucket that keeps earlier versions of
+it, so it does not depend on one laptop. A small root in `terraform/bootstrap`
+creates the bucket first.
 
 ```bash
-cd terraform
-cp terraform.tfvars.example terraform.tfvars    # set the alarm's email address
+cd terraform/bootstrap
 terraform init
+terraform apply                                  # prints the bucket's name
+
+cd ..
+cp backend.hcl.example backend.hcl               # put the bucket's name in
+cp terraform.tfvars.example terraform.tfvars     # set the alarm's email address
+terraform init -backend-config=backend.hcl
 terraform apply
 ```
 
@@ -208,7 +217,9 @@ and `http://localhost:5173/big.html` on a second screen for the figures. Add
 `?rehearsal` to the door view to practise without moving the score.
 
 **Remove everything.** The audit trail's bucket has to be emptied by hand
-first. Terraform will not delete a bucket that still holds log files.
+first. Terraform will not delete a bucket that still holds log files. The
+bucket that holds the state is protected from deletion on purpose and is left
+in place.
 
 ```bash
 cd terraform && terraform destroy
