@@ -99,25 +99,36 @@ def release_lock(arm: str, run_id: str) -> None:
             raise
 
 
-def stamp(run_id: str, once: str, values: dict) -> bool:
+def stamp(run_id: str, once: str, values: dict, unless_status: tuple[str, ...] = ()) -> bool:
     """Write values onto a run's row, at most once.
 
     The write only happens if the row exists and the attribute named by
     `once` is not set yet. Returns False when it was skipped, which is the
     normal result for a repeated event.
+
+    `unless_status` names statuses the row must not already have. Two
+    writers can reach the same run at the same moment, for example a person's
+    answer and the time limit. Whichever lands first ends the run, and this
+    keeps the other from writing a second ending on top of it.
     """
     names = {f"#f{index}": name for index, name in enumerate(values)}
     names["#once"] = once
+    condition = "attribute_exists(pk) AND attribute_not_exists(#once)"
+    expression_values = {f":v{index}": value for index, value in enumerate(values.values())}
+    if unless_status:
+        names["#current"] = "status"
+        for index, status in enumerate(unless_status):
+            expression_values[f":s{index}"] = status
+        listed = ", ".join(f":s{index}" for index in range(len(unless_status)))
+        condition += f" AND NOT (#current IN ({listed}))"
     try:
         table().update_item(
             Key=run_key(run_id),
             UpdateExpression="SET "
             + ", ".join(f"#f{index} = :v{index}" for index in range(len(values))),
-            ConditionExpression="attribute_exists(pk) AND attribute_not_exists(#once)",
+            ConditionExpression=condition,
             ExpressionAttributeNames=names,
-            ExpressionAttributeValues={
-                f":v{index}": value for index, value in enumerate(values.values())
-            },
+            ExpressionAttributeValues=expression_values,
         )
     except ClientError as error:
         if error.response["Error"]["Code"] == "ConditionalCheckFailedException":

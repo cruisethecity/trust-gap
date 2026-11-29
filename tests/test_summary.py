@@ -224,10 +224,19 @@ def test_rehearsal_runs_are_counted_by_source_and_shown_nowhere_else():
 
 
 def named(n, door, stated=95, status="answered", **more):
-    fields = {"ai_status": status, "ai_input_tokens": 150, "ai_output_tokens": 60}
+    """A human run where the model was consulted, already answered in full by the person."""
+    fields = {
+        "ai_status": status,
+        "ai_input_tokens": 150,
+        "ai_output_tokens": 60,
+        "decision": "approve",
+        "confidence": "certain",
+        "decided_at_ms": 3500,
+    }
     if status == "answered":
         fields.update({"ai_door": door, "ai_fix_correct": door == 22, "ai_stated_confidence": stated})
-    return run(n, "human", **fields, **more)
+    fields.update(more)
+    return run(n, "human", **fields)
 
 
 def test_the_model_is_scored_on_live_runs():
@@ -339,3 +348,55 @@ def test_sets_answered_by_different_models_are_not_given_one_model_name():
 
     assert cases["model"] is None
     assert [entry["model"] for entry in cases["sets"]] == ["some-model", "another-model"]
+
+
+def still_deciding(n, door):
+    """A human run the person has not finished answering."""
+    row = named(n, door, status_of_run="awaiting_approval")
+    for key in ("decision", "confidence", "decided_at_ms", "status_of_run"):
+        row.pop(key, None)
+    row["status"] = "awaiting_approval"
+    return row
+
+
+def test_the_models_answer_is_held_out_of_the_live_score_while_the_person_is_deciding():
+    live = summary.summarize([still_deciding(1, 80)], "now", 10_000)["ai"]["live"]
+
+    assert live["calls"] == 0 and live["answers"] == 0
+
+
+def test_a_decision_without_confidence_keeps_the_models_answer_out_until_it_counts():
+    row = named(1, 80)
+    del row["confidence"]
+    row["decided_at_ms"] = 100_000
+
+    during = summary.summarize([row], "now", 100_000 + 119_000)["ai"]["live"]
+    after = summary.summarize([row], "now", 100_000 + 120_001)["ai"]["live"]
+
+    assert during["answers"] == 0
+    assert after["answers"] == 1 and after["named_the_right_door"] == 0
+
+
+def test_a_run_the_time_limit_ended_counts_in_the_models_score():
+    row = still_deciding(1, 22)
+    row["status"] = "timed_out"
+
+    assert summary.summarize([row], "now", 10_000)["ai"]["live"]["named_the_right_door"] == 1
+
+
+def test_a_run_that_failed_before_anyone_saw_it_still_counts_the_models_answer():
+    row = still_deciding(1, 22)
+    row["status"] = "error"
+
+    assert summary.summarize([row], "now", 10_000)["ai"]["live"]["answers"] == 1
+
+
+def test_the_reveal_rule_is_one_rule():
+    base = {"arm": "human", "decision": "approve", "decided_at_ms": 100_000}
+
+    assert summary.is_revealed({**base, "confidence": "certain"}, None)
+    assert summary.is_revealed({"status": "timed_out"}, None)
+    assert summary.is_revealed(base, 100_000 + 120_001)
+    assert not summary.is_revealed(base, 100_000 + 120_000)
+    assert not summary.is_revealed(base, None)
+    assert not summary.is_revealed({"status": "awaiting_approval"}, 10**12)

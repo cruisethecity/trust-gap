@@ -102,6 +102,17 @@ variable "api_max_concurrency" {
   default     = 10
 }
 
+variable "paused_sources" {
+  description = "Public sources that may not start a run for now, for example [\"site\"] while the same doors are in use at an expo. The figures stay readable. The hourly run and the trial script cannot be paused here."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for name in var.paused_sources : contains(["site", "expo", "rehearsal"], name)])
+    error_message = "Only the public sources can be paused: site, expo or rehearsal."
+  }
+}
+
 variable "ai_enabled" {
   description = "Whether a model is asked to name the door on public human arm runs. Off by default. When off, the note comes from the template and the screen says so."
   type        = bool

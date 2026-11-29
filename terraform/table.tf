@@ -5,11 +5,14 @@
 # test writes one row here, with the time the rule was opened, the time it was
 # noticed, the time a decision was made and the time it was confirmed closed.
 #
-# One table holds two kinds of row, told apart by the start of the key:
+# One table holds four kinds of row, told apart by the start of the key:
 #
-#   RUN#<run id>   one row per run of the test
-#   LOCK#<arm>     one row per arm, present only while a run is using that
-#                  arm's security group
+#   RUN#<run id>         one row per run of the test
+#   LOCK#<arm>           one row per arm, present only while a run is using
+#                        that arm's security group
+#   COUNT#<kind>#<day>   how many public runs, or calls to the model, have
+#                        happened that day
+#   CASE#<batch>#<n>     one scored test case sent to the model
 #
 # The lock row is what stops two runs from using the same group at once.
 # DynamoDB can write a row only if no row with that key exists yet, and it

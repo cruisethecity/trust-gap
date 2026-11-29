@@ -80,6 +80,9 @@ def handler(event: dict, context: Any = None) -> dict:
                 "trail_event_time": str(detail.get("eventTime", "")),
                 "status": "detected" if arm == "auto" else "awaiting_approval",
             },
+            # An event that arrives after the run has ended must not put it
+            # back into a waiting state.
+            unless_status=rules.FINISHED,
         )
 
     if arm != "auto":
@@ -102,6 +105,7 @@ def handler(event: dict, context: Any = None) -> dict:
                 "fixed_by": "auto",
                 "status": "fixed",
             },
+            unless_status=rules.FINISHED,
         )
         store.release_lock(arm, run_id)
 

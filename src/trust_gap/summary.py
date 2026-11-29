@@ -72,9 +72,11 @@ def right_call(row: dict) -> bool:
 
 
 # A decision with no confidence answer is counted after this long. By then
-# the person has left the screen, so counting it can no longer tell them
-# whether their note was right before they have said how sure they were.
-UNANSWERED_COUNTS_AFTER_MS = 120_000
+# the person has left the screen, and a confidence answer is no longer
+# accepted, so counting it cannot tell anyone whether their note was right
+# before they have said how sure they were. The value lives in rules.py
+# beside the limit on the confidence answer, because the two must agree.
+UNANSWERED_COUNTS_AFTER_MS = rules.UNANSWERED_COUNTS_AFTER_MS
 
 
 def is_settled(row: dict, now_ms: int | None) -> bool:
@@ -91,6 +93,21 @@ def is_settled(row: dict, now_ms: int | None) -> bool:
     if now_ms is None or decided_at is None:
         return False
     return now_ms - int(decided_at) > UNANSWERED_COUNTS_AFTER_MS
+
+
+def is_revealed(row: dict, now_ms: int | None) -> bool:
+    """Say whether what happened in a run may be told yet.
+
+    Yes once the person has said how sure they were, once the time limit
+    ended the run with no answer, or once their decision is old enough to
+    count. Until then nothing that depends on whether the note was right may
+    be shown, to the person or in any total.
+    """
+    return (
+        "confidence" in row
+        or row.get("status") == "timed_out"
+        or is_settled(row, now_ms)
+    )
 
 
 def decided(rows: list[dict], now_ms: int | None = None) -> list[dict]:
@@ -190,8 +207,13 @@ def model_tally(rows: list[dict]) -> dict:
     }
 
 
-def model_score(runs: list[dict], cases: list[dict]) -> dict:
+def model_score(runs: list[dict], cases: list[dict], now_ms: int | None = None) -> dict:
     """The model's results, from live runs and from the scored test cases.
+
+    A live run counts here only once what happened in it may be told, or
+    once it failed before anyone saw it. While a person is still deciding,
+    a total that did or did not go up would say whether the model had named
+    the right door on their note.
 
     The two are kept apart. In a live run the finding is always the same one
     door. The test cases are different findings with known right answers,
@@ -202,7 +224,10 @@ def model_score(runs: list[dict], cases: list[dict]) -> dict:
     result and never adds to it. The newest batches of all sets are then
     reported together, with the name of each set and how it did on its own.
     """
-    result = {"live": model_tally(runs), "cases": None}
+    tellable = [
+        row for row in runs if is_revealed(row, now_ms) or row.get("status") == "error"
+    ]
+    result = {"live": model_tally(tellable), "cases": None}
     if not cases:
         return result
 
@@ -298,7 +323,7 @@ def summarize(rows: list[dict], generated_at: str, now_ms: int | None = None) ->
         "notes": note_score(public, now_ms),
         "confidence": confidence_score(public, now_ms),
         "speed": speed_score(public, now_ms),
-        "ai": model_score(public, cases),
+        "ai": model_score(public, cases, now_ms),
         "last_scheduled_run_at": last_scheduled["opened_at"] if last_scheduled else None,
         "recent": [
             {

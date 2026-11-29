@@ -40,8 +40,11 @@ data "aws_iam_policy_document" "detector" {
   }
 
   # Listing rules is read only, and EC2 does not allow this action to be
-  # limited to named groups, so the resource has to be a wildcard. This read
-  # is the only wildcard in the project. The code filters to the demo groups.
+  # limited to named groups, so the resource has to be a wildcard. It means
+  # this function can read the rules of any group in the account, though it
+  # can change only the two demo groups. The same read is given to the other
+  # two functions that close rules, the decision and the sweeper. It is the
+  # only kind of wildcard in the project. The code filters to the demo groups.
   statement {
     sid       = "ReadGroupRules"
     effect    = "Allow"

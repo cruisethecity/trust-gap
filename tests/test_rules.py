@@ -84,3 +84,25 @@ def test_a_description_without_a_well_formed_run_id_gives_none(description):
 @pytest.mark.parametrize("value", [None, 5, "", "a" * 31, "A" * 32, ["a" * 32]])
 def test_only_32_lowercase_hex_characters_are_a_run_id(value):
     assert not rules.is_run_id(value)
+
+
+# ---- which sources are paused ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "setting, paused",
+    [
+        (None, ()),
+        ("", ()),
+        ("site", ("site",)),
+        (" site , expo ", ("site", "expo")),
+        ("expo,site", ("site", "expo")),
+        ("site,site", ("site",)),
+        ("schedule,trial", ()),
+        ("SITE", ()),
+        ("everything", ()),
+        ("site,,nonsense", ("site",)),
+    ],
+)
+def test_only_public_sources_can_be_paused(setting, paused):
+    assert rules.paused_sources(setting) == paused

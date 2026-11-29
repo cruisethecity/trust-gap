@@ -71,9 +71,9 @@ def world(monkeypatch) -> World:
             ]
         return not planted_rules(group_id)
 
-    def stamp(run_id, once, values):
+    def stamp(run_id, once, values, unless_status=()):
         row = world.rows.get(f"RUN#{run_id}")
-        if row is None or once in row:
+        if row is None or once in row or row.get("status") in unless_status:
             return False
         row.update(values)
         return True

@@ -65,3 +65,55 @@ def test_each_day_and_each_kind_has_its_own_row(counter):
 def test_a_limit_of_zero_gives_nothing_and_writes_nothing(counter):
     assert store.take_from_allowance("public_runs", 0) is False
     assert counter.keys == []
+
+
+# ---- stamp: once only, and never on top of a run that has ended ------------------
+
+
+class Recorder:
+    """Keeps the one write stamp makes, so its condition can be read."""
+
+    def __init__(self):
+        self.sent = None
+
+    def update_item(self, **request):
+        self.sent = request
+
+
+@pytest.fixture
+def recorder(monkeypatch):
+    table = Recorder()
+    monkeypatch.setattr(store, "table", lambda: table)
+    return table
+
+
+def test_a_plain_stamp_only_asks_that_the_row_exists_and_the_field_is_new(recorder):
+    store.stamp("a" * 32, "fixed_at", {"fixed_at": "t", "status": "fixed"})
+
+    assert recorder.sent["ConditionExpression"] == "attribute_exists(pk) AND attribute_not_exists(#once)"
+    assert "#current" not in recorder.sent["ExpressionAttributeNames"]
+
+
+def test_a_guarded_stamp_also_refuses_a_run_that_has_already_ended(recorder):
+    store.stamp("a" * 32, "closed_at", {"closed_at": "t", "status": "timed_out"}, unless_status=("fixed", "error"))
+
+    sent = recorder.sent
+    assert sent["ConditionExpression"] == (
+        "attribute_exists(pk) AND attribute_not_exists(#once) AND NOT (#current IN (:s0, :s1))"
+    )
+    assert sent["ExpressionAttributeNames"]["#current"] == "status"
+    assert sent["ExpressionAttributeValues"][":s0"] == "fixed"
+    assert sent["ExpressionAttributeValues"][":s1"] == "error"
+    # The values being written are untouched by the guard.
+    assert sent["ExpressionAttributeValues"][":v0"] == "t"
+    assert sent["ExpressionAttributeValues"][":v1"] == "timed_out"
+
+
+def test_a_stamp_that_is_refused_says_so_and_does_not_raise(monkeypatch):
+    class Refuses:
+        def update_item(self, **_):
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+
+    monkeypatch.setattr(store, "table", lambda: Refuses())
+
+    assert store.stamp("a" * 32, "fixed_at", {"fixed_at": "t"}, unless_status=("fixed",)) is False

@@ -11,8 +11,13 @@ import json
 import os
 
 import boto3
+from botocore.exceptions import ClientError
 
 from trust_gap import rules
+
+# What EC2 answers when asked to remove a rule that is not there. Checked
+# against a real call on 29 November 2026.
+RULE_ALREADY_GONE = "InvalidPermission.NotFound"
 
 _EC2 = None
 
@@ -51,9 +56,18 @@ def remove_planted_rule(group_id: str) -> bool:
 
     Returns True only when AWS, asked a second time, no longer lists the
     rule. The answer to the remove call itself is not treated as proof.
+
+    If the rule is already gone, that is the result that was wanted and not
+    a failure. It happens when two things close the same door at the same
+    moment, such as a person's answer and the time limit, or one event that
+    is delivered twice. The second look still decides the answer.
     """
-    ec2().revoke_security_group_ingress(
-        GroupId=group_id,
-        IpPermissions=[rules.fix_permission()],
-    )
+    try:
+        ec2().revoke_security_group_ingress(
+            GroupId=group_id,
+            IpPermissions=[rules.fix_permission()],
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] != RULE_ALREADY_GONE:
+            raise
     return not planted_rules(group_id)

@@ -33,6 +33,19 @@ UNSCORED_SOURCES = ("trial", "rehearsal")
 # The name today's count of runs started by the public is kept under.
 PUBLIC_RUN_COUNT = "public_runs"
 
+# Statuses that mean a run is over. A run in one of these is never rewritten.
+FINISHED = ("fixed", "timed_out", "error")
+
+# A decision with no confidence answer starts to count in the public figures
+# this long after it was made. By then the person has left the screen.
+UNANSWERED_COUNTS_AFTER_MS = 120_000
+
+# How long after deciding a person may still say how sure they were. It ends
+# before the decision starts to count, so the score can never move while a
+# confidence answer can still be given. If it could, someone could wait,
+# read whether their note was wrong off the score, and then answer.
+CONFIDENCE_WINDOW_MS = 110_000
+
 # The only two answers a person can give on the human arm.
 DECISIONS = ("approve", "reject")
 
@@ -49,6 +62,18 @@ RISKY_CIDR = "0.0.0.0/0"
 # Written into the rule's description so the change can be tied back to the
 # run that made it. The run id follows this prefix.
 DESCRIPTION_PREFIX = "trust-gap run "
+
+
+def paused_sources(setting: str | None) -> tuple[str, ...]:
+    """Read the list of public sources that may not start a run right now.
+
+    The setting is a list of names separated by commas. Only a public source
+    can be paused. The timer and the trial script are not public sources, so
+    nothing written in this setting can switch them off, and a name that is
+    not a source at all is ignored.
+    """
+    named = [name.strip() for name in (setting or "").split(",")]
+    return tuple(name for name in PUBLIC_SOURCES if name in named)
 
 
 def risky_permission(run_id: str) -> dict:

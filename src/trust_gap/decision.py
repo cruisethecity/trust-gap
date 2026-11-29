@@ -18,8 +18,12 @@ A second, later call records how sure the person says they were:
 
     {"run_id": "<32 hex characters>", "confidence": "guessing" | "fairly_sure" | "certain"}
 
-That is accepted once, and only after the decision, so the answer is given
-before the person is told whether the note was right.
+That is accepted once, only after the decision, and only for a short while
+after it. Whether the note was right is held back until this answer is in.
+After two minutes without one, the decision starts to count in the public
+figures, and from that point the figures could give the answer away. So the
+confidence answer is refused a little before then. See the two time limits
+in rules.py.
 
 Steps
 -----
@@ -91,6 +95,9 @@ def handler(event: dict, context: Any = None) -> dict:
             "fixed_by": "human",
             "status": "fixed",
         },
+        # If the time limit ended this run in the same instant, its ending
+        # stands and this one is not written over it.
+        unless_status=rules.FINISHED,
     )
     store.release_lock(ARM, run_id)
 
@@ -130,7 +137,11 @@ def _record_decision(run_id: str, decision: str, decided_at: str, decided_at_ms:
 
 
 def _confidence(run_id: Any, confidence: Any) -> dict:
-    """Record how sure the person was. Once, and only after they decided."""
+    """Record how sure the person was.
+
+    Once, only after they decided, only on a run their decision closed, and
+    only while the decision is still being held out of the public figures.
+    """
     if not rules.is_run_id(run_id) or confidence not in rules.CONFIDENCE_LEVELS:
         log("rejected input")
         return {"status": "rejected", "reason": "run id or confidence not in the fixed form"}
@@ -142,12 +153,17 @@ def _confidence(run_id: Any, confidence: Any) -> dict:
             UpdateExpression="SET confidence = :confidence, confidence_at = :at, confidence_at_ms = :ms",
             ConditionExpression=(
                 "arm = :arm AND attribute_exists(decided_at) AND attribute_not_exists(confidence)"
+                " AND #status = :fixed AND decided_at_ms > :earliest"
             ),
+            ExpressionAttributeNames={"#status": "status"},
             ExpressionAttributeValues={
                 ":confidence": confidence,
                 ":at": at,
                 ":ms": at_ms,
                 ":arm": ARM,
+                ":fixed": "fixed",
+                # Decisions made before this moment are too old to answer for.
+                ":earliest": at_ms - rules.CONFIDENCE_WINDOW_MS,
             },
         )
     except ClientError as error:

@@ -4,8 +4,8 @@
 # Records a person's approve or reject on a human arm run, then closes the
 # rule. See src/trust_gap/decision.py for the steps.
 #
-# Nothing triggers it yet. Until the API exists, it only runs when invoked by
-# hand.
+# The public API calls it, and so does the trial script when it answers for
+# the human arm.
 ###############################################################################
 
 resource "aws_cloudwatch_log_group" "decision" {

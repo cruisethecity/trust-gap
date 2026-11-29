@@ -124,6 +124,7 @@ resource "aws_lambda_function" "api" {
       AI_ENABLED                  = tostring(var.ai_enabled)
       AI_MODEL_ID                 = var.ai_model_id
       DAILY_AI_CALL_LIMIT         = tostring(var.daily_ai_call_limit)
+      PAUSED_SOURCES              = join(",", var.paused_sources)
       AI_INPUT_PRICE_PER_MILLION  = tostring(var.ai_input_price_per_million)
       AI_OUTPUT_PRICE_PER_MILLION = tostring(var.ai_output_price_per_million)
       AI_PRICE_AS_OF              = var.ai_price_as_of

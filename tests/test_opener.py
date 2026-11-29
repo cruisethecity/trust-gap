@@ -332,3 +332,68 @@ def test_the_model_is_not_asked_for_the_machine_arm_or_a_trial(recorder, model_s
 
     assert asked == []
     assert not any(key.startswith("ai_") for key in recorder.items[0])
+
+
+# ---- a source that is switched off for now ---------------------------------------
+
+
+def test_a_paused_source_starts_nothing_and_costs_nothing(world, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("nothing should be reached while the source is paused")
+
+    monkeypatch.setenv("PAUSED_SOURCES", "site")
+    monkeypatch.setattr(store, "take_lock", fail)
+    monkeypatch.setattr(opener, "ec2", fail)
+
+    assert opener.handler({"arm": "human", "source": "site"}) == {"status": "paused", "arm": "human"}
+    assert world.counts == {}
+
+
+def test_pausing_one_source_leaves_the_others_running(recorder, monkeypatch):
+    monkeypatch.setenv("PAUSED_SOURCES", "site")
+
+    assert opener.handler({"arm": "auto", "source": "expo"})["status"] == "open"
+    assert opener.handler({"arm": "auto", "source": "schedule"})["status"] == "open"
+
+
+def test_the_timer_and_the_trial_cannot_be_paused_by_this_setting(recorder, monkeypatch):
+    monkeypatch.setenv("PAUSED_SOURCES", "schedule, trial, everything")
+
+    assert opener.handler({"arm": "auto", "source": "schedule"})["status"] == "open"
+    assert opener.handler({"arm": "auto", "source": "trial"})["status"] == "open"
+
+
+def test_a_paused_prepare_is_answered_the_same_way(world, monkeypatch):
+    monkeypatch.setenv("PAUSED_SOURCES", "site,rehearsal")
+
+    assert opener.handler({"action": "prepare", "arm": "human", "source": "rehearsal"})["status"] == "paused"
+
+
+# ---- a failure after the lock is taken -------------------------------------------
+
+
+def test_a_failure_while_preparing_gives_the_arm_back_at_once(world, monkeypatch):
+    class Broken:
+        def put_item(self, **_):
+            raise RuntimeError("the table is unwell")
+
+    monkeypatch.setattr(store, "take_lock", lambda arm, run_id: True)
+    monkeypatch.setattr(store, "table", lambda: Broken())
+
+    with pytest.raises(RuntimeError):
+        opener.handler({"arm": "auto", "source": "trial"})
+
+    assert [arm for arm, _ in world.released] == ["auto"]
+
+
+def test_a_failure_asking_the_model_gives_the_arm_back_at_once(world, monkeypatch):
+    def unwell():
+        raise RuntimeError("the allowance could not be read")
+
+    monkeypatch.setattr(store, "take_lock", lambda arm, run_id: True)
+    monkeypatch.setattr(ai, "consult", unwell)
+
+    with pytest.raises(RuntimeError):
+        opener.handler({"action": "prepare", "arm": "human", "source": "expo"})
+
+    assert [arm for arm, _ in world.released] == ["human"]

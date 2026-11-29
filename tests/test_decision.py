@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from trust_gap import decision
+from trust_gap import decision, rules
 
 from conftest import RUN_A, RUN_B, planted
 
@@ -104,7 +104,14 @@ class FakeTable:
         from botocore.exceptions import ClientError
 
         row = self.world.rows.get(Key["pk"])
-        if row is None or row["arm"] != "human" or "decided_at" not in row or "confidence" in row:
+        if (
+            row is None
+            or row["arm"] != "human"
+            or "decided_at" not in row
+            or "confidence" in row
+            or row.get("status") != ExpressionAttributeValues[":fixed"]
+            or not row["decided_at_ms"] > ExpressionAttributeValues[":earliest"]
+        ):
             raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
         row["confidence"] = ExpressionAttributeValues[":confidence"]
         row["confidence_at_ms"] = ExpressionAttributeValues[":ms"]
@@ -155,3 +162,76 @@ def test_recording_confidence_never_touches_the_group(decided):
     decision.handler({"run_id": RUN_A, "confidence": "certain"})
 
     assert decided.removed_from == before
+
+
+# ---- the confidence answer has a time limit ---------------------------------------
+
+
+def test_confidence_is_still_accepted_just_inside_the_window(decided):
+    decided.now_ms += rules.CONFIDENCE_WINDOW_MS - 1
+
+    assert decision.handler({"run_id": RUN_A, "confidence": "certain"})["status"] == "recorded"
+
+
+def test_confidence_is_refused_once_the_window_has_passed(decided):
+    decided.now_ms += rules.CONFIDENCE_WINDOW_MS
+
+    result = decision.handler({"run_id": RUN_A, "confidence": "certain"})
+
+    assert result["status"] == "not_waiting"
+    assert "confidence" not in decided.run(RUN_A)
+
+
+def test_the_window_closes_before_the_decision_starts_to_count():
+    # If this ever fails, the score could move while an answer about
+    # confidence is still being accepted, which is the leak this closes.
+    assert rules.CONFIDENCE_WINDOW_MS < rules.UNANSWERED_COUNTS_AFTER_MS
+
+
+def test_confidence_is_refused_on_a_run_the_time_limit_ended(decided):
+    decided.run(RUN_A)["status"] = "timed_out"
+
+    assert decision.handler({"run_id": RUN_A, "confidence": "certain"})["status"] == "not_waiting"
+
+
+def test_a_decision_does_not_write_over_a_run_the_time_limit_already_ended(waiting, monkeypatch):
+    # The time limit lands between the decision being recorded and the fix
+    # being stamped.
+    real_remove = decision.fix.remove_planted_rule
+
+    def remove_then_time_out(group_id):
+        done = real_remove(group_id)
+        waiting.run(RUN_A).update({"status": "timed_out", "closed_by": "sweeper"})
+        return done
+
+    monkeypatch.setattr(decision.fix, "remove_planted_rule", remove_then_time_out)
+
+    decision.handler({"run_id": RUN_A, "decision": "approve"})
+
+    row = waiting.run(RUN_A)
+    assert row["status"] == "timed_out"
+    assert "fixed_at" not in row and "fixed_by" not in row
+
+
+def test_the_real_write_carries_the_time_limit_and_the_status_check(world, monkeypatch):
+    """The stand in table above imitates the condition. This reads the real one."""
+    from trust_gap import store
+
+    sent = {}
+
+    class Recorder:
+        def update_item(self, **request):
+            sent.update(request)
+
+    monkeypatch.setattr(store, "table", lambda: Recorder())
+
+    decision.handler({"run_id": RUN_A, "confidence": "certain"})
+
+    condition = sent["ConditionExpression"]
+    assert "attribute_exists(decided_at)" in condition
+    assert "attribute_not_exists(confidence)" in condition
+    assert "#status = :fixed" in condition
+    assert "decided_at_ms > :earliest" in condition
+    assert sent["ExpressionAttributeNames"] == {"#status": "status"}
+    assert sent["ExpressionAttributeValues"][":fixed"] == "fixed"
+    assert sent["ExpressionAttributeValues"][":earliest"] == world.now_ms - rules.CONFIDENCE_WINDOW_MS

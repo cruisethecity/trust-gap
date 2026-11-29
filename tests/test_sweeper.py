@@ -75,7 +75,10 @@ def test_a_stale_lock_is_freed_even_with_no_rule(world):
     result = sweeper.handler()
 
     assert result["released"] == ["auto"]
-    assert world.run(RUN_A)["status"] == "timed_out"
+    # Its door never opened, so it is an error and not a door that stood
+    # open until the limit.
+    row = world.run(RUN_A)
+    assert row["status"] == "error" and row["error_step"] == "never_opened"
 
 
 def test_a_finished_run_is_not_rewritten(world):
@@ -96,3 +99,108 @@ def test_each_arm_is_judged_separately(world):
 
     assert sweeper.handler()["closed"] == ["human"]
     assert len(world.group_rules["sg-auto"]) == 1
+
+
+# ---- the moment between taking the lock and opening the rule ---------------------
+
+
+def test_a_rule_whose_run_holds_a_dead_lock_is_closed_in_the_same_sweep(world):
+    # The lock was taken 181 seconds ago and the rule opened 179 seconds
+    # ago, because the model was asked in between. The run is over. Its rule
+    # must not be left for the next sweep.
+    world.add_run(RUN_A, "human", status="awaiting_approval", opened_at_ms=world.now_ms - 179_000)
+    world.rows["LOCK#human"] = {"run_id": RUN_A, "taken_at_ms": world.now_ms - 181_000}
+    world.group_rules["sg-human"] = [planted()]
+
+    result = sweeper.handler()
+
+    assert result["closed"] == ["human"]
+    assert world.group_rules["sg-human"] == []
+    assert world.run(RUN_A)["status"] == "timed_out"
+    assert ("human", RUN_A) in world.released
+
+
+def test_a_young_rule_under_someone_elses_dead_lock_is_left_alone(world):
+    # A dead lock only condemns the rule of the run that holds it.
+    world.add_run(RUN_A, "human", status="opening")
+    world.add_run(RUN_B, "human", status="awaiting_approval", opened_at_ms=world.now_ms - 10_000)
+    world.rows["LOCK#human"] = {"run_id": RUN_A, "taken_at_ms": world.now_ms - 181_000}
+    world.group_rules["sg-human"] = [planted(run_id=RUN_B)]
+
+    sweeper.handler()
+
+    assert len(world.group_rules["sg-human"]) == 1
+    assert world.run(RUN_B)["status"] == "awaiting_approval"
+
+
+# ---- a run that was prepared and never opened ------------------------------------
+
+
+def test_a_run_prepared_and_never_opened_gives_the_arm_back_after_half_a_minute(world):
+    world.add_run(RUN_A, "human", status="opening")
+    world.rows["LOCK#human"] = {"run_id": RUN_A, "taken_at_ms": world.now_ms - 31_000}
+
+    result = sweeper.handler()
+
+    assert result["released"] == ["human"]
+    row = world.run(RUN_A)
+    assert row["status"] == "error" and row["error_step"] == "never_opened"
+    assert row["closed_by"] == "sweeper"
+
+
+def test_a_run_that_was_only_just_prepared_is_left_alone(world):
+    world.add_run(RUN_A, "human", status="opening")
+    world.rows["LOCK#human"] = {"run_id": RUN_A, "taken_at_ms": world.now_ms - 29_000}
+
+    assert sweeper.handler()["released"] == []
+    assert world.run(RUN_A)["status"] == "opening"
+
+
+def test_a_run_whose_door_has_started_to_open_is_not_treated_as_never_opened(world):
+    world.add_run(RUN_A, "human", status="opening", open_started_at="t1")
+    world.rows["LOCK#human"] = {"run_id": RUN_A, "taken_at_ms": world.now_ms - 31_000}
+
+    assert sweeper.handler()["released"] == []
+    assert world.run(RUN_A)["status"] == "opening"
+
+
+def test_a_run_with_its_rule_on_the_group_is_not_treated_as_never_opened(world):
+    # The door did open, even though the row never caught up. The ordinary
+    # time limit decides, not the half minute.
+    world.add_run(RUN_A, "human", status="opening", open_requested_at_ms=world.now_ms - 31_000)
+    world.rows["LOCK#human"] = {"run_id": RUN_A, "taken_at_ms": world.now_ms - 31_000}
+    world.group_rules["sg-human"] = [planted()]
+
+    assert sweeper.handler() == {"status": "swept", "closed": [], "released": []}
+    assert len(world.group_rules["sg-human"]) == 1
+
+
+def test_an_open_run_is_never_swept_by_the_half_minute_rule(world):
+    world.add_run(RUN_A, "human", status="awaiting_approval", opened_at_ms=world.now_ms - 60_000)
+    world.rows["LOCK#human"] = {"run_id": RUN_A, "taken_at_ms": world.now_ms - 61_000}
+    world.group_rules["sg-human"] = [planted()]
+
+    assert sweeper.handler()["released"] == []
+
+
+def test_the_sweeper_does_not_write_over_a_run_a_person_just_finished(world, monkeypatch):
+    # The person's answer lands between the sweeper reading the row and
+    # writing to it.
+    world.add_run(RUN_A, "human", status="awaiting_approval", opened_at_ms=world.now_ms - 200_000)
+    world.rows["LOCK#human"] = {"run_id": RUN_A, "taken_at_ms": world.now_ms - 201_000}
+    world.group_rules["sg-human"] = [planted()]
+
+    from trust_gap import store
+
+    real_stamp = store.stamp
+
+    def answered_first(run_id, once, values, unless_status=()):
+        world.run(run_id)["status"] = "fixed"
+        return real_stamp(run_id, once, values, unless_status=unless_status)
+
+    monkeypatch.setattr(store, "stamp", answered_first)
+
+    sweeper.handler()
+
+    row = world.run(RUN_A)
+    assert row["status"] == "fixed" and "closed_by" not in row

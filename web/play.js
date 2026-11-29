@@ -255,6 +255,7 @@
     $("btnOpen").disabled = false;
     $("btnOpen").textContent = "Open both doors";
     if (error === "daily_limit") { return startMessage(LIMIT_MESSAGE); }
+    if (error === "paused") { return startMessage("Playing from here is paused for now. The numbers are still live."); }
     if (status === 409) { return startMessage("The doors are in use right now. Give it a few seconds and try again."); }
     if (status === 429 || status === 503) { return startMessage("Too many people at once. Give it a few seconds and try again."); }
     if (status === 0) { return startMessage("Cannot reach the cloud from here. Check the connection and try again."); }
@@ -298,6 +299,10 @@
         state.yours = answer.body.run;
         return drawReveal(answer.body.run);
       }
+      // 409 means the time for this answer has passed. The cloud stops
+      // taking it a little before the decision starts to count, so that the
+      // score can never give the answer away first. Give the screen back.
+      if (answer.status === 409) { return reset(); }
       setStatus("That did not go through. Try again.");
       // Still on the question, so start the wait again.
       armAskIdle();

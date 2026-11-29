@@ -112,12 +112,30 @@ def handler(event: dict, context: Any = None) -> dict:
 
 def _prepare(arm: str, source: str) -> dict:
     """The slow half: lock, count, settle the note, write the row."""
+    # A public source can be switched off for a while, for example the site
+    # while the same doors are in use at an expo. Checked before anything is
+    # taken, so a paused press costs no lock and none of the day's allowance.
+    if source in rules.paused_sources(os.environ.get("PAUSED_SOURCES")):
+        log("paused", arm=arm, source=source)
+        return {"status": "paused", "arm": arm}
+
     run_id = uuid.uuid4().hex
 
     if not store.take_lock(arm, run_id):
         log("arm busy", arm=arm)
         return {"status": "busy", "arm": arm}
 
+    try:
+        return _settle(run_id, arm, source)
+    except Exception:
+        # No door is open yet, so give the arm back now. Left alone, the lock
+        # would hold the arm until the sweeper freed it.
+        store.release_lock(arm, run_id)
+        raise
+
+
+def _settle(run_id: str, arm: str, source: str) -> dict:
+    """What prepare does once it holds the lock: count, settle the note, write the row."""
     # A daily ceiling on runs started by the public. Checked after the lock so
     # that a press refused as busy does not use up any of the allowance.
     if source in rules.PUBLIC_SOURCES:

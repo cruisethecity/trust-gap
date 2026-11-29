@@ -268,7 +268,23 @@ def test_while_deciding_the_reader_sees_the_door_and_nothing_about_the_answer(ca
 
 
 def test_after_deciding_but_before_confidence_the_answer_is_still_held_back(calls):
-    note_run(calls, status="fixed", decision="approve", decided_at_ms=9)
+    note_run(calls, status="fixed", decision="approve", decided_at_ms=calls.now_ms - 60_000)
+
+    assert "reveal" not in read()
+
+
+def test_once_the_confidence_answer_is_no_longer_accepted_the_run_is_revealed(calls):
+    note_run(calls, status="fixed", decision="approve", decided_at_ms=calls.now_ms - 120_001)
+
+    told = read()
+
+    assert told["reveal"]["note_was_correct"] is False
+    assert "confidence" not in told
+
+
+def test_in_the_gap_between_the_two_limits_nothing_is_revealed_yet(calls):
+    # Confidence is refused from 110 seconds, the reveal comes at 120.
+    note_run(calls, status="fixed", decision="approve", decided_at_ms=calls.now_ms - 115_000)
 
     assert "reveal" not in read()
 
@@ -449,3 +465,39 @@ def test_with_the_switch_off_the_summary_names_no_model(calls, monkeypatch):
     told = json.loads(api.handler(request("GET /summary"))["body"])["ai"]
 
     assert told["enabled"] is False and told["model"] is None
+
+
+# ---- a source that is switched off for now ---------------------------------------
+
+
+def test_a_paused_start_says_so(calls):
+    calls.answers["OPENER_FUNCTION"] = {"status": "paused", "arm": "auto"}
+
+    response = api.handler(request("POST /runs", {"arm": "auto", "source": "site"}))
+
+    assert response["statusCode"] == 403
+    assert json.loads(response["body"]) == {"error": "paused"}
+
+
+def test_a_paused_pair_opens_no_door_and_says_so(calls, monkeypatch):
+    pair_answers(calls, monkeypatch, prepare={"status": "paused"})
+
+    response = api.handler(request("POST /pairs", {"source": "site"}))
+
+    assert response["statusCode"] == 403
+    assert json.loads(response["body"])["error"] == "paused"
+    assert [payload.get("action") for _, payload in calls.calls] == ["prepare"]
+
+
+def test_the_summary_says_which_sources_are_paused(calls, monkeypatch):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    monkeypatch.setenv("PAUSED_SOURCES", "site")
+
+    assert json.loads(api.handler(request("GET /summary"))["body"])["paused_sources"] == ["site"]
+
+
+def test_with_nothing_paused_the_summary_says_none(calls, monkeypatch):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    monkeypatch.delenv("PAUSED_SOURCES", raising=False)
+
+    assert json.loads(api.handler(request("GET /summary"))["body"])["paused_sources"] == []

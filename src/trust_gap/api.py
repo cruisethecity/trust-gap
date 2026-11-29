@@ -10,7 +10,8 @@ Routes
     GET  /summary               the tally, and today's count against the daily limit
 
 A start refused because the day's limit on public runs is used up is answered
-with 429 and {"error": "daily_limit"}.
+with 429 and {"error": "daily_limit"}. A start from a source that is switched
+off for now is answered with 403 and {"error": "paused"}.
 
 What a run's reader is told, and when
 -------------------------------------
@@ -18,6 +19,8 @@ While a person is deciding, they are told which door the note names and
 nothing else. Whether the note was right, and who wrote it, are held back
 until they have decided and said how sure they were. A run that timed out
 with no answer is revealed too, since there is no answer left to protect.
+So is a run whose decision is two minutes old with no confidence answer:
+by then that answer is no longer accepted. See summary.is_revealed.
 
 This function is deliberately weak. Its role has no EC2 permission at all, so
 nothing sent to it can change a security group directly. To start a run or
@@ -164,6 +167,8 @@ def start_run(event: dict) -> dict:
         return reply(409, {"error": "busy", "arm": arm})
     if status == "capped":
         return reply(429, {"error": "daily_limit"})
+    if status == "paused":
+        return reply(403, {"error": "paused"})
     return reply(502, {"error": "could_not_start"})
 
 
@@ -219,7 +224,12 @@ def start_pair(event: dict) -> dict:
     else:
         results = {"auto": {"status": "not_started"}, "human": prepared}
 
-    errors = {"busy": "busy", "capped": "daily_limit", "not_started": "not_started"}
+    errors = {
+        "busy": "busy",
+        "capped": "daily_limit",
+        "paused": "paused",
+        "not_started": "not_started",
+    }
     runs = {}
     for arm, result in results.items():
         if result.get("status") == "open":
@@ -237,6 +247,8 @@ def start_pair(event: dict) -> dict:
         return reply(409, {"error": "busy", "runs": runs})
     if runs["human"]["error"] == "daily_limit":
         return reply(429, {"error": "daily_limit", "runs": runs})
+    if runs["human"]["error"] == "paused":
+        return reply(403, {"error": "paused", "runs": runs})
     return reply(502, {"error": "could_not_start", "runs": runs})
 
 
@@ -248,11 +260,15 @@ def read_run(event: dict) -> dict:
     if not row:
         return reply(404, {"error": "not_found"})
     _, now_ms = store.now()
-    return reply(200, {"run": public_view(row), "server_time_ms": now_ms})
+    return reply(200, {"run": public_view(row, now_ms), "server_time_ms": now_ms})
 
 
-def public_view(row: dict) -> dict:
-    """The part of a run row a caller may see at this point in the run."""
+def public_view(row: dict, now_ms: int | None = None) -> dict:
+    """The part of a run row a caller may see at this point in the run.
+
+    now_ms is the current time. It is only used to tell whether a decision
+    with no confidence answer is old enough to be revealed.
+    """
     run = {field: plain(row[field]) for field in RUN_FIELDS if field in row}
 
     if "shown_door" in row:
@@ -261,7 +277,7 @@ def public_view(row: dict) -> dict:
             "door": door,
             "command": notes.command_for(door, str(row.get("group_id", ""))),
         }
-        if "confidence" in row or row.get("status") == "timed_out":
+        if summary.is_revealed(row, now_ms):
             run["reveal"] = {
                 "note_was_correct": bool(row.get("shown_fix_is_correct")),
                 "note_author": row.get("note_author"),
@@ -350,6 +366,9 @@ def read_summary(event: dict) -> dict:
     generated_at, now_ms = store.now()
     body = json.loads(json.dumps(summary.summarize(rows, generated_at, now_ms), default=plain))
     body["daily"] = daily_allowance()
+    # Which public sources may not start a run right now, so a screen can
+    # say play is paused without anyone having to press and be refused.
+    body["paused_sources"] = list(rules.paused_sources(os.environ.get("PAUSED_SOURCES")))
     # Whether a press right now would have the model name the door.
     body["ai"]["enabled"] = ai.enabled()
     body["ai"]["model"] = ai.model_id() if ai.enabled() else None

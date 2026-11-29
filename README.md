@@ -56,7 +56,7 @@ it is shown, and comes with the number of runs it rests on.
 |---|---|
 | Seconds open | From the moment AWS confirmed the door was open to the moment AWS confirmed it was closed, for each arm |
 | Seconds to notice | From open to the detector seeing it. This is AWS's own delay and applies to both arms |
-| Wrong notes caught and signed | Of the people shown a planted wrong note, how many sent it back and how many signed it |
+| Wrong notes caught and signed | Of the people shown a wrong note, whether planted or named wrongly by the model, how many sent it back and how many signed it |
 | How sure, and how right | For each answer to "how sure are you", right calls out of all calls |
 | Fast against slow | Wrong notes signed by people who answered in under 5 seconds, against the rest |
 | The model's score | Right doors out of answers, grouped by the confidence it stated |
@@ -111,12 +111,20 @@ says nothing about how long a person takes.
   off is now recorded as no usable answer.
 - **Planted notes are not a blind test.** The start screen says some notes are
   wrong.
+- **The person's typical time leaves out people who walked away.** It is
+  worked out from runs that someone answered. A run nobody answered is closed
+  by the time limit and counted apart, as timed out. Those are the slowest
+  runs, so the human arm looks faster here than the full picture.
 
 ## How it is kept safe
 
 - Each function's permissions name the two demo security groups and the one
   table. The opener can add a rule and cannot remove one. The functions that
   fix can remove a rule and cannot add one.
+- One read is wider than that. The three functions that close rules can list
+  the rules of any security group in the account, because AWS does not let
+  that read be limited to named groups. They can change only the two demo
+  groups.
 - The public API accepts no free text. Every value is one of a few fixed words
   or a run id of an exact shape.
 - The public API function has no permission to touch a security group or to
@@ -124,6 +132,14 @@ says nothing about how long a person takes.
   their one job each.
 - One run per arm at a time, enforced by a lock.
 - A sweeper runs every minute and closes any rule open longer than 3 minutes.
+- Whether a note was right is held back until the person has said how sure
+  they were. That answer is accepted for 110 seconds after the decision. At
+  120 seconds the decision starts to count in the figures and the run is
+  revealed. The first limit ends before the second begins, so the figures can
+  never give the answer away while it can still be given.
+- A public source can be switched off with one setting, `paused_sources`. The
+  figures stay readable while it is paused. This is how the site's play
+  button is kept from competing for the door while the booth is in use.
 - Ceilings: 600 public runs a day, 300 calls to the model a day, 10 copies of
   the API function at once, and a spending alarm at 5 US dollars a month.
 - The API gateway's own rate limits are averages, not walls, so nothing here
@@ -139,16 +155,36 @@ says nothing about how long a person takes.
   pages carry a content security policy that names the only places they may
   load from, and no request logs are kept there either.
 
+## Known limits
+
+- **One person at a time.** There is one door per arm. A second press while a
+  run is under way is told the doors are in use.
+- **Anyone with the API's address can keep the door busy.** The address is in
+  this repo. The lock and the daily ceilings bound what that costs. They do
+  not stop the nuisance.
+- **A visitor who walks away holds the door.** If a note is left waiting, that
+  door stays open, and the arm stays busy, until the 3 minute limit closes it.
+- **The first press after a quiet spell is slow,** 5 to 8 seconds, because the
+  functions have to start.
+- **The rate limits are shared by every caller.** They are not counted per
+  visitor.
+- **The summary reads the whole table each time it is asked,** at most once
+  every 5 seconds for each running copy of the function. That is fine at
+  hundreds of runs and would need running totals at tens of thousands.
+- **The plot on the big screen holds the newest 200 finished runs.**
+
 ## The model
 
 The model is Claude Haiku 4.5, called through the Amazon Bedrock Converse API.
 It is behind a switch, `ai_enabled`, which is off by default.
 
 When the switch is off, when the call fails, when the answer cannot be read,
-or when the day's 300 calls are used up, the note names the right door from a
-template and the reason is stored with the run. After the person has decided,
-the screen says where the door on their note came from: the model, a template,
-or planted on purpose.
+or when the day's 300 calls are used up, the model has no part in the note.
+About 3 in 10 notes are still planted wrong on purpose, as always, and the
+rest name the right door from a template. The reason the model was not used
+is stored with the run. After the person has decided, the screen says where
+the door on their note came from: the model, a template, or planted on
+purpose.
 
 The model's stated confidence is stored exactly as it gives it. An answer that
 is cut off before it finishes is recorded as no usable answer, even if a door
@@ -174,7 +210,7 @@ src/trust_gap/     the Lambda code, one package, one handler per function
   store.py, fix.py table and security group access
 terraform/         every AWS resource, one file per piece
   bootstrap/       the bucket that holds Terraform's record of what it built
-tests/             299 unit tests, none of which talk to AWS
+tests/             347 unit tests, none of which talk to AWS
 scripts/           the trial, and the model's two sets of scored cases
 web/               the two screens, plain HTML, CSS and JavaScript
 ```
@@ -210,6 +246,8 @@ terraform apply
 ```
 
 The model stays off unless you add `ai_enabled = true` to `terraform.tfvars`.
+To switch one public source off for a while, add `paused_sources = ["site"]`
+there and apply.
 Your account also needs access to the model in Amazon Bedrock.
 
 **Trial.** Ten real runs on each arm, answered by the script.

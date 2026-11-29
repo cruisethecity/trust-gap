@@ -4,8 +4,8 @@
 # Starts one run of the test. It plants the risky rule on one arm's security
 # group and writes the run's row. See src/trust_gap/opener.py for the steps.
 #
-# Nothing triggers it yet. Until the schedule and the API exist, it only runs
-# when invoked by hand.
+# Three things call it: the public API when someone presses the button, the
+# hourly schedule, and the trial script run by hand.
 ###############################################################################
 
 resource "aws_cloudwatch_log_group" "opener" {
@@ -112,6 +112,9 @@ resource "aws_lambda_function" "opener" {
       AI_ENABLED          = tostring(var.ai_enabled)
       AI_MODEL_ID         = var.ai_model_id
       DAILY_AI_CALL_LIMIT = tostring(var.daily_ai_call_limit)
+
+      # Public sources that are switched off for now. Empty means none.
+      PAUSED_SOURCES = join(",", var.paused_sources)
     }
   }
 
