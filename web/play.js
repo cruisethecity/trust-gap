@@ -14,6 +14,7 @@
   var POLL_MS = 400;             // how often each run is read while it is live
   var SCORE_MS = 15000;          // how often the score strip is refreshed
   var IDLE_RESET_MS = 60000;     // reveal screen returns to the start after this
+  var ASK_IDLE_MS = 45000;       // an unanswered confidence question gives the screen back after this
   var SPILL_FULL_SECONDS = 30;   // the light reaches full width at this many seconds
 
   var CONFIDENCE_WORDS = { guessing: "guessing", fairly_sure: "fairly sure", certain: "certain" };
@@ -260,13 +261,25 @@
     startMessage("That did not start. Try again.");
   }
 
+  // If nobody answers the confidence question, give the screen back to the
+  // next person. Without this, someone who walks away after deciding leaves
+  // the question on screen for a stranger to answer about a choice they did
+  // not make. The decision itself already stands, and the cloud counts it
+  // with no confidence answer once two minutes have passed.
+  function armAskIdle() {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(function () {
+      if (state.view === "vAsk" && !state.busy) { reset(); }
+    }, ASK_IDLE_MS);
+  }
+
   function decide(decision) {
     if (state.busy) { return; }
     state.busy = true;
     state.decision = decision;
     TG.call("POST", "/runs/" + state.yoursId + "/decision", { decision: decision }).then(function (answer) {
       state.busy = false;
-      if (answer.status === 200) { hideCommands(); show("vAsk"); return poll(); }
+      if (answer.status === 200) { hideCommands(); show("vAsk"); armAskIdle(); return poll(); }
       // 409 means the run is no longer waiting, most likely the time limit
       // got there first. The next poll shows what really happened.
       if (answer.status === 409) { return poll(); }
@@ -277,6 +290,8 @@
   function confide(confidence) {
     if (state.busy) { return; }
     state.busy = true;
+    // They answered, so the walk away timer no longer applies.
+    clearTimeout(idleTimer);
     TG.call("POST", "/runs/" + state.yoursId + "/confidence", { confidence: confidence }).then(function (answer) {
       state.busy = false;
       if (answer.status === 200 && answer.body.run && answer.body.run.reveal) {
@@ -284,6 +299,8 @@
         return drawReveal(answer.body.run);
       }
       setStatus("That did not go through. Try again.");
+      // Still on the question, so start the wait again.
+      armAskIdle();
     });
   }
 
