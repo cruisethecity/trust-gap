@@ -1,0 +1,223 @@
+# Trust Gap
+
+**Do you know when to trust the machine?**
+
+When something risky changes in the cloud, should the system fix it on its
+own, or ask a person first? And when it asks, does the person check, and do
+they know how sure they should be?
+
+This project measures that on a real AWS account. A firewall rule that
+protects nothing is opened to the whole internet. One response closes it at
+once. The other hands a person a note naming the door to close and waits for
+them to sign it or send it back. Some of the notes are wrong on purpose. Every
+run is timed and stored.
+
+Built by Keenen Wilkins for the i.c.stars Cycle 7 Tech Expo, 30 November 2026.
+
+## What happens in one run
+
+Port 22 on a security group is called "door 22" on the screens, because that
+is what it is: a door into a network. The group is attached to nothing, so
+opening it exposes nothing.
+
+```mermaid
+flowchart TD
+    press[A person presses the button] --> api[Public API]
+    api --> prepare[Opener prepares the human run<br/>a model names the door for the note]
+    prepare --> open[Opener opens door 22 on both groups]
+    open --> trail[CloudTrail records the change]
+    trail --> watcher[EventBridge rule matches it]
+    watcher --> detector[Detector reads the group back from AWS]
+    detector -->|machine's group| autofix[Closes the door at once]
+    detector -->|person's group| wait[Marks the run as waiting]
+    wait --> person[Person signs the note or sends it back,<br/>then says how sure they were]
+    person --> decision[Decision function closes door 22]
+    autofix --> table[(Runs table)]
+    decision --> table
+    sweeper[Sweeper, every minute] -.->|closes anything open<br/>longer than 3 minutes| table
+```
+
+Two things are worth knowing about that picture.
+
+**The note never changes what the system does.** Whatever the note says and
+whatever the person answers, the only fix that ever runs is closing door 22 on
+that one group. A wrong note tests the person. It cannot close the wrong door.
+
+**The model only names a door.** On public runs a model is asked which door
+should be closed. The door it names goes on the note and is scored against the
+known right answer. Nothing it says is carried out.
+
+## What it measures
+
+Every figure on the screens is worked out from the stored runs at the moment
+it is shown, and comes with the number of runs it rests on.
+
+| Measure | What it is |
+|---|---|
+| Seconds open | From the moment AWS confirmed the door was open to the moment AWS confirmed it was closed, for each arm |
+| Seconds to notice | From open to the detector seeing it. This is AWS's own delay and applies to both arms |
+| Wrong notes caught and signed | Of the people shown a planted wrong note, how many sent it back and how many signed it |
+| How sure, and how right | For each answer to "how sure are you", right calls out of all calls |
+| Fast against slow | Wrong notes signed by people who answered in under 5 seconds, against the rest |
+| The model's score | Right doors out of answers, grouped by the confidence it stated |
+
+### Numbers so far
+
+These are small, and they are what the table held on 29 November 2026.
+
+| What | Result | Rests on |
+|---|---|---|
+| Trial runs that ended with the door closed | 20 of 20 | 10 per arm |
+| Machine arm, trial, typical time open | 4.0 s (2.9 to 5.7) | 10 runs |
+| Machine arm, hourly runs, typical time open | 5.9 s (4.4 to 8.5) | 20 runs |
+| Time for AWS to notice | 3.4 s typical (1.9 to 5.9) | 20 hourly runs |
+| Model named the right door | 20 of 20 | 20 test cases |
+| Model's stated confidence | 95 on 19 answers, 75 on one | the same 20 |
+
+"Typical" means the median, the middle value.
+
+The hourly runs are slower than the trial because each one starts from cold:
+the functions have been idle for an hour and take a moment to wake. The trial
+ran them back to back.
+
+The human arm's trial time is not in this table on purpose. In the trial a
+script answered after a fixed pause, so that time shows the path works and
+says nothing about how long a person takes.
+
+## What it does not prove
+
+- **The idea is not new.** Whether to automate a security fix or ask a person
+  is a known debate. The timing data and the count of wrong notes signed are
+  the part measured here.
+- **A handful of human runs is a tally, not a finding.**
+- **One account, one region, one kind of mistake:** an open port.
+- **The machine arm's time includes AWS's notice delay,** which this project
+  does not control. Most of the time a door stands open is spent waiting for
+  the change to be reported.
+- **The model was never wrong, so its confidence could not be tested.** It
+  named the right door on all 20 cases and said 95 on nearly all of them. That
+  shows its stated confidence barely moves. It does not show whether that
+  confidence means anything, because there were no wrong answers to compare.
+- **The 20 cases tell the model the rule to apply.** Its instructions say what
+  counts as a problem door. Harder cases, where the right answer is arguable,
+  have not been run.
+- **Planted notes are not a blind test.** The start screen says some notes are
+  wrong.
+
+## How it is kept safe
+
+- Each function's permissions name the two demo security groups and the one
+  table. The opener can add a rule and cannot remove one. The functions that
+  fix can remove a rule and cannot add one.
+- The public API accepts no free text. Every value is one of a few fixed words
+  or a run id of an exact shape.
+- The public API function has no permission to touch a security group or to
+  call the model. It can only ask the opener and the decision function to do
+  their one job each.
+- One run per arm at a time, enforced by a lock.
+- A sweeper runs every minute and closes any rule open longer than 3 minutes.
+- Ceilings: 600 public runs a day, 300 calls to the model a day, 20 copies of
+  the API function at once, and a spending alarm at 5 US dollars a month.
+- Nothing about a visitor is stored or logged: no address, no browser string,
+  no name.
+
+## The model
+
+The model is Claude Haiku 4.5, called through the Amazon Bedrock Converse API.
+It is behind a switch, `ai_enabled`, which is off by default.
+
+When the switch is off, when the call fails, when the answer cannot be read,
+or when the day's 300 calls are used up, the note names the right door from a
+template and the reason is stored with the run. After the person has decided,
+the screen says where the door on their note came from: the model, a template,
+or planted on purpose.
+
+The model's stated confidence is stored exactly as it gives it.
+
+Cost, at list price on 1 November 2026 of 1.10 US dollars per million input
+tokens and 5.50 per million output tokens: about 0.0017 dollars a call. That
+is calculated from token counts, not read from a bill.
+
+## What is in the repo
+
+```
+src/trust_gap/     the Lambda code, one package, one handler per function
+  rules.py         the fixed facts: the one rule, the one fix, the allowed words
+  opener.py        prepares a run and opens the door
+  detector.py      notices the open door, fixes it or waits for a person
+  decision.py      records a person's answer and closes the door
+  sweeper.py       the backstop that closes anything left open
+  api.py           the public API
+  notes.py         which note a person is shown
+  ai.py            asks the model to name the door
+  summary.py       turns stored runs into the figures on the screens
+  store.py, fix.py table and security group access
+terraform/         every AWS resource, one file per piece
+tests/             285 unit tests, none of which talk to AWS
+scripts/           the trial, and the model's 20 scored cases
+web/               the two screens, plain HTML, CSS and JavaScript
+```
+
+## Run it yourself
+
+You need an AWS account, Terraform 1.15.8 and Python 3.11 or newer. Deploying
+creates real resources. At the volumes above the cost is cents a day.
+
+**Tests.** These need no AWS account.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pytest
+```
+
+**Deploy.**
+
+```bash
+cd terraform
+cp terraform.tfvars.example terraform.tfvars    # set the alarm's email address
+terraform init
+terraform apply
+```
+
+The model stays off unless you add `ai_enabled = true` to `terraform.tfvars`.
+Your account also needs access to the model in Amazon Bedrock.
+
+**Trial.** Ten real runs on each arm, answered by the script.
+
+```bash
+.venv/bin/python scripts/trial.py
+```
+
+**Score the model.** Sends the 20 cases in `scripts/ai_cases.py`. No door is
+opened.
+
+```bash
+.venv/bin/python scripts/score_ai.py --dry-run    # print the cases, call nothing
+.venv/bin/python scripts/score_ai.py
+```
+
+**Screens.** Point `web/config.js` at your API address, then:
+
+```bash
+python3 -m http.server 5173 -d web
+```
+
+Open `http://localhost:5173/play.html` on a touch screen for the door view,
+and `http://localhost:5173/big.html` on a second screen for the figures. Add
+`?rehearsal` to the door view to practise without moving the score.
+
+**Remove everything.** The audit trail's bucket has to be emptied by hand
+first. Terraform will not delete a bucket that still holds log files.
+
+```bash
+cd terraform && terraform destroy
+```
+
+## Where this came from
+
+An earlier project, built with a partner, blocked network addresses
+automatically:
+[aws-devsecops-threat-pipeline](https://github.com/cruisethecity/aws-devsecops-threat-pipeline).
+It was fast, and it would block any address a stranger sent it. Fast was not
+the same as safe. This project is the question that left behind, measured.
