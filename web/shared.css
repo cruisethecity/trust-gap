@@ -1,0 +1,43 @@
+/* Shared look for both screens. Colors and type follow keenenwilkins.com:
+   ground #000000, card #1d1d1f, raised #262629, text #f5f5f7,
+   muted #a1a1a6, rule #424245, blue #2997ff, button #0071e3, amber #ff9f0a.
+
+   Both screens are drawn on a fixed 1600 by 900 stage and scaled to fit the
+   window, so they look the same on the laptop and on the external monitor.
+
+   Input is touch first. There are no hover styles anywhere, because a finger
+   cannot hover, and every button is at least 72px tall. */
+
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+body {
+  font-family: Inter, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  color: #f5f5f7;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#stage {
+  width: 1600px; height: 900px; box-sizing: border-box;
+  display: flex; flex-direction: column;
+  transform-origin: top left; position: absolute; left: 0; top: 0;
+}
+p, h1, h2 { margin: 0; }
+.muted { color: #a1a1a6; }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.card { box-sizing: border-box; background: #1d1d1f; border-radius: 28px; padding: 26px 30px; }
+.strip { background: #1d1d1f; border-radius: 20px; }
+.pill { font-size: 15px; color: #a1a1a6; border: 1px solid #424245; border-radius: 999px; padding: 6px 14px; }
+.pill.warn { color: #ff9f0a; border-color: #ff9f0a; }
+[hidden] { display: none !important; }
+
+button {
+  font-family: inherit; cursor: pointer; border: 0; border-radius: 999px;
+  touch-action: manipulation;
+}
+button:active { opacity: 0.7; }
+button:disabled { opacity: 0.4; cursor: default; }
+button:focus-visible { outline: 4px solid #2997ff; outline-offset: 4px; }
+.primary { color: #fff; background: #0071e3; font-weight: 600; }
+.light { color: #000; background: #f5f5f7; font-weight: 700; }
+.ghost { color: #f5f5f7; background: #1d1d1f; border: 2px solid #f5f5f7; font-weight: 700; }
+.quiet { color: #a1a1a6; background: transparent; border: 1px solid #424245; font-weight: 600; }

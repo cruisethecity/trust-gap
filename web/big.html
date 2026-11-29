@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trust Gap, live</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="shared.css">
+<style>
+  #stage { padding: 44px 56px; gap: 22px; }
+  .big { font-size: 104px; line-height: 1; font-weight: 700; }
+  .dot { position: absolute; box-sizing: border-box; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; }
+  .tick { position: absolute; bottom: 0; font-size: 16px; color: #a1a1a6; white-space: nowrap; }
+  .bar { height: 22px; background: #262629; border-radius: 7px; }
+  .bar > div { height: 22px; border-radius: 7px; background: #ff9f0a; }
+  .legend { display: flex; gap: 8px; align-items: center; font-size: 16px; color: #a1a1a6; }
+  .sw { display: block; box-sizing: border-box; width: 14px; height: 14px; border-radius: 50%; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:34px">
+    <p class="muted" style="font-size:21px; font-weight:600">Trust Gap, live</p>
+    <p id="status" class="pill warn" hidden></p>
+  </div>
+  <h1 style="font-size:76px; line-height:1; letter-spacing:-0.025em; font-weight:600">Do you know when to trust the machine?</h1>
+
+  <div style="display:flex; gap:24px; flex:1; min-height:0">
+    <div style="width:420px; flex:none; display:flex; flex-direction:column; gap:24px">
+      <div class="card" style="flex:1; display:flex; flex-direction:column; justify-content:center; gap:4px">
+        <p class="muted" style="font-size:18px; font-weight:600">Closed by the machine, typical time open</p>
+        <div style="display:flex; align-items:baseline; gap:12px">
+          <p id="autoMedian" class="mono big" style="color:#2997ff"></p>
+          <p id="autoUnit" style="font-size:26px; font-weight:600; color:#2997ff">seconds</p>
+        </div>
+        <p id="autoCount" class="muted" style="font-size:16px"></p>
+      </div>
+      <div class="card" style="flex:1; display:flex; flex-direction:column; justify-content:center; gap:4px">
+        <p class="muted" style="font-size:18px; font-weight:600">A person signs off first, typical time open</p>
+        <div style="display:flex; align-items:baseline; gap:12px">
+          <p id="humanMedian" class="mono big" style="color:#ff9f0a"></p>
+          <p id="humanUnit" style="font-size:26px; font-weight:600; color:#ff9f0a">seconds</p>
+        </div>
+        <p id="humanCount" class="muted" style="font-size:16px"></p>
+      </div>
+    </div>
+
+    <div class="card" style="flex:1; min-width:0; display:flex; flex-direction:column; gap:14px">
+      <h2 style="font-size:26px; letter-spacing:-0.015em; font-weight:600">Every run so far</h2>
+      <div style="display:flex; flex-wrap:wrap; gap:6px 22px">
+        <p class="legend"><span class="sw" style="background:#2997ff"></span>The machine</p>
+        <p class="legend"><span class="sw" style="background:#ff9f0a"></span>A person answered</p>
+        <p class="legend"><span class="sw" style="border:3px solid #ff9f0a"></span>A person signed a wrong note</p>
+      </div>
+      <div style="position:relative; flex:1; min-height:0">
+        <div id="plot" style="position:absolute; left:0; right:0; top:0; bottom:34px; background:#161617; border-radius:14px; overflow:hidden"></div>
+        <div id="ticks"></div>
+      </div>
+      <p id="plotNote" class="muted" style="font-size:16px">Seconds the door stayed open. Further right is longer.</p>
+    </div>
+
+    <div class="card" style="width:400px; flex:none; display:flex; flex-direction:column; gap:16px">
+      <h2 style="font-size:26px; letter-spacing:-0.015em; font-weight:600">How sure, and how right</h2>
+      <p id="score" style="font-size:20px; line-height:1.3; font-weight:600"></p>
+      <div id="levels" style="display:flex; flex-direction:column; gap:16px"></div>
+      <p id="levelsNote" class="muted" style="font-size:15px; line-height:1.45"></p>
+    </div>
+  </div>
+
+  <div class="strip" style="display:flex; align-items:center; justify-content:space-between; gap:24px; padding:16px 24px; min-height:64px">
+    <p id="lastRun" style="font-size:22px; font-weight:600"></p>
+    <div style="display:flex; align-items:center; gap:16px">
+      <div style="text-align:right">
+        <p style="font-size:22px; font-weight:600">Scan to see the code</p>
+        <p id="repo" class="muted mono" style="font-size:15px"></p>
+      </div>
+      <img src="repo-qr.svg" alt="Code to scan that opens the project's source on GitHub" width="64" height="64" style="display:block; border-radius:6px">
+    </div>
+  </div>
+</div>
+<script src="config.js"></script>
+<script src="shared.js"></script>
+<script src="big.js"></script>
+</body>
+</html>

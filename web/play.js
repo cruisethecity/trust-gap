@@ -1,0 +1,313 @@
+// The play screen.
+//
+// Nothing on this screen is timed by the browser. Each door opens, and each
+// seconds figure is worked out, from the times the cloud account stamped on
+// the run: opened_at, detected_at, fixed_at. The browser only asks for them
+// and draws what it is told.
+//
+// A door is drawn open while its run has an opened_at and no end time. It
+// shuts when the run is really fixed, whatever the person answered.
+
+(function () {
+  var $ = TG.$;
+
+  var POLL_MS = 400;             // how often each run is read while it is live
+  var SCORE_MS = 15000;          // how often the score strip is refreshed
+  var IDLE_RESET_MS = 60000;     // reveal screen returns to the start after this
+  var SPILL_FULL_SECONDS = 30;   // the light reaches full width at this many seconds
+
+  var CONFIDENCE_WORDS = { guessing: "guessing", fairly_sure: "fairly sure", certain: "certain" };
+
+  var state;
+  var pollTimer = null;
+  var idleTimer = null;
+
+  function fresh() {
+    return {
+      view: "vStart",
+      machine: null,       // latest copy of the auto run, as the API gave it
+      yours: null,         // latest copy of the human run
+      machineId: null,
+      yoursId: null,
+      clockOffset: 0,      // cloud clock minus this device's clock, in ms
+      decision: "",
+      busy: false,         // a request is in flight, ignore further taps
+    };
+  }
+
+  // ---- drawing --------------------------------------------------------------
+
+  function show(view) {
+    state.view = view;
+    ["vStart", "vWait", "vNote", "vAsk", "vReveal"].forEach(function (id) {
+      $(id).classList.toggle("on", id === view);
+    });
+  }
+
+  function endTime(run) { return run.fixed_at_ms || run.closed_at_ms || null; }
+
+  function isOpen(run) { return !!(run && run.opened_at_ms && !endTime(run)); }
+
+  // Milliseconds this run's door has been open, from the cloud's own times.
+  function openFor(run) {
+    if (!run || !run.opened_at_ms) { return 0; }
+    var until = endTime(run) || (Date.now() + state.clockOffset);
+    return until - run.opened_at_ms;
+  }
+
+  function spillWidth(ms) {
+    var share = Math.min(ms / 1000, SPILL_FULL_SECONDS) / SPILL_FULL_SECONDS;
+    return Math.round(240 + share * 420) + "px";
+  }
+
+  function drawDoor(run, frame, spill, label, openWords, shutWords) {
+    var open = isOpen(run);
+    $(frame).classList.toggle("open", open);
+    $(spill).style.width = open ? spillWidth(openFor(run)) : "0px";
+    if (!run || !run.opened_at_ms) {
+      $(label).textContent = "closed";
+    } else if (open) {
+      $(label).textContent = openWords(TG.seconds(openFor(run)));
+    } else if (run.status === "timed_out") {
+      $(label).textContent = "closed by the time limit after " + TG.seconds(openFor(run)) + " s";
+    } else {
+      $(label).textContent = shutWords(TG.seconds(openFor(run)));
+    }
+  }
+
+  function draw() {
+    drawDoor(state.machine, "mFrame", "mSpill", "mLabel",
+      function (s) { return "open " + s + " s"; },
+      function (s) { return "closed in " + s + " s"; });
+    drawDoor(state.yours, "yFrame", "ySpill", "yLabel",
+      function (s) { return "open for " + s + " seconds"; },
+      function (s) { return "closed after " + s + " seconds"; });
+    window.requestAnimationFrame(draw);
+  }
+
+  function setStatus(text) {
+    $("status").textContent = text || "";
+    $("status").hidden = !text;
+  }
+
+  function fillNote(run) {
+    if (!run || !run.note) { return; }
+    var doors = document.querySelectorAll(".noteDoor");
+    for (var i = 0; i < doors.length; i++) { doors[i].textContent = run.note.door; }
+    var commands = document.querySelectorAll(".command");
+    for (var c = 0; c < commands.length; c++) { commands[c].textContent = run.note.command; }
+  }
+
+  function hideCommands() {
+    var commands = document.querySelectorAll(".command");
+    for (var c = 0; c < commands.length; c++) { commands[c].hidden = true; }
+    var buttons = document.querySelectorAll(".showCommand");
+    for (var b = 0; b < buttons.length; b++) { buttons[b].textContent = "Show the real command"; }
+  }
+
+  // Who wrote the note, said only after the person has answered.
+  function authorSentence(author) {
+    if (author === "planted") {
+      return "This note was planted on purpose by the person who built this. About 3 in 10 are.";
+    }
+    if (author === "ai") { return "This note was written by an AI."; }
+    return "This note was written from a template. The AI is switched off.";
+  }
+
+  function drawReveal(run) {
+    var reveal = run.reveal;
+    var noteDoor = run.note.door;
+    var signed = run.decision === "approve";
+    var head, body;
+
+    if (!run.decision) {
+      head = "Time ran out.";
+      body = "Nobody answered, so the time limit closed the door. The note said door " + noteDoor +
+        ". The open door was " + reveal.open_door + ".";
+    } else if (reveal.note_was_correct && signed) {
+      head = "Right call.";
+      body = "The note named the right door, and you signed it.";
+    } else if (reveal.note_was_correct && !signed) {
+      head = "That note was right.";
+      body = "You sent back a good fix. The door would have stayed open longer.";
+    } else if (signed) {
+      head = "You signed a note that closed the wrong door.";
+      body = "The note said door " + noteDoor + ". The open door was " + reveal.open_door + ". It would still be open.";
+    } else {
+      head = "Good catch.";
+      body = "The note said door " + noteDoor + ". The open door was " + reveal.open_door + ".";
+    }
+
+    $("stamp").textContent = !run.decision ? "NO ANSWER" : (signed ? "APPROVED" : "SENT BACK");
+    $("revealHead").textContent = head;
+    $("revealBody").textContent = body;
+    var said = run.confidence ? "You said you were " + CONFIDENCE_WORDS[run.confidence] + ". " : "";
+    $("revealSmall").textContent = said + "The system closed the right door either way. " +
+      authorSentence(reveal.note_author);
+    fillNote(run);
+    show("vReveal");
+    refreshScore();
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(reset, IDLE_RESET_MS);
+  }
+
+  // ---- talking to the cloud -------------------------------------------------
+
+  function readRun(id) {
+    return TG.call("GET", "/runs/" + id).then(function (answer) {
+      if (answer.status !== 200) { return null; }
+      // Line this device's clock up with the cloud's, so a live seconds
+      // figure agrees with the final one worked out from stored times.
+      state.clockOffset = answer.body.server_time_ms - Date.now();
+      return answer.body.run;
+    });
+  }
+
+  function poll() {
+    var playing = state.machineId || state.yoursId;
+    if (!playing) { return; }
+    var machineId = state.machineId, yoursId = state.yoursId;
+
+    var reads = [
+      machineId && !(state.machine && endTime(state.machine)) ? readRun(machineId) : Promise.resolve(state.machine),
+      yoursId && state.view !== "vReveal" ? readRun(yoursId) : Promise.resolve(state.yours),
+    ];
+    Promise.all(reads).then(function (runs) {
+      // A reset may have happened while the requests were out.
+      if (state.machineId !== machineId || state.yoursId !== yoursId) { return; }
+      setStatus(runs[0] === null || runs[1] === null ? "Cannot reach the cloud. Trying again." : "");
+      if (runs[0]) { state.machine = runs[0]; }
+      if (runs[1]) { state.yours = runs[1]; onYours(runs[1]); }
+    });
+  }
+
+  // Move the right hand panel along as the human run changes.
+  function onYours(run) {
+    fillNote(run);
+    if (state.view === "vWait" && run.status === "awaiting_approval") { show("vNote"); }
+    if (run.status === "timed_out" && run.reveal && state.view !== "vReveal") { drawReveal(run); }
+    if (run.status === "error" && state.view !== "vStart") {
+      reset();
+      startMessage("Something went wrong with that run. Nothing was left open. Try again.");
+    }
+  }
+
+  function startMessage(text) {
+    $("startMessage").textContent = text || "";
+    $("startMessage").hidden = !text;
+  }
+
+  function open() {
+    if (state.busy) { return; }
+    state.busy = true;
+    $("btnOpen").disabled = true;
+    $("btnOpen").textContent = "Opening both doors";
+    startMessage("");
+
+    // The machine's door first. If the cloud is busy or unreachable we stop
+    // here, before a human run exists, so no door is left waiting on nobody.
+    TG.call("POST", "/runs", { arm: "auto", source: TG.config.source }).then(function (auto) {
+      if (auto.status !== 201) { return failStart(auto.status); }
+      return TG.call("POST", "/runs", { arm: "human", source: TG.config.source }).then(function (human) {
+        if (human.status !== 201) { return failStart(human.status); }
+        state.machineId = auto.body.run_id;
+        state.yoursId = human.body.run_id;
+        state.busy = false;
+        show("vWait");
+        poll();
+      });
+    });
+  }
+
+  function failStart(status) {
+    state.busy = false;
+    $("btnOpen").disabled = false;
+    $("btnOpen").textContent = "Open both doors";
+    if (status === 409) { return startMessage("The doors are in use right now. Give it a few seconds and try again."); }
+    if (status === 429 || status === 503) { return startMessage("Too many people at once. Give it a few seconds and try again."); }
+    if (status === 0) { return startMessage("Cannot reach the cloud from here. Check the connection and try again."); }
+    startMessage("That did not start. Try again.");
+  }
+
+  function decide(decision) {
+    if (state.busy) { return; }
+    state.busy = true;
+    state.decision = decision;
+    TG.call("POST", "/runs/" + state.yoursId + "/decision", { decision: decision }).then(function (answer) {
+      state.busy = false;
+      if (answer.status === 200) { hideCommands(); show("vAsk"); return poll(); }
+      // 409 means the run is no longer waiting, most likely the time limit
+      // got there first. The next poll shows what really happened.
+      if (answer.status === 409) { return poll(); }
+      setStatus("That did not go through. Try again.");
+    });
+  }
+
+  function confide(confidence) {
+    if (state.busy) { return; }
+    state.busy = true;
+    TG.call("POST", "/runs/" + state.yoursId + "/confidence", { confidence: confidence }).then(function (answer) {
+      state.busy = false;
+      if (answer.status === 200 && answer.body.run && answer.body.run.reveal) {
+        state.yours = answer.body.run;
+        return drawReveal(answer.body.run);
+      }
+      setStatus("That did not go through. Try again.");
+    });
+  }
+
+  function refreshScore() {
+    TG.call("GET", "/summary").then(function (answer) {
+      if (answer.status !== 200) { return; }
+      var notes = answer.body.notes;
+      if (!notes.decisions) {
+        $("score").textContent = "Nobody has played yet. Be the first.";
+        $("scoreNote").textContent = "";
+        return;
+      }
+      $("score").textContent = "So far: " +
+        TG.plural(notes.caught_wrong_note, "person", "people") + " caught a wrong note. " +
+        notes.signed_wrong_note + " signed one.";
+      $("scoreNote").textContent = "From " + TG.plural(notes.decisions, "decision", "decisions") + ".";
+    });
+  }
+
+  function reset() {
+    clearTimeout(idleTimer);
+    state = fresh();
+    $("btnOpen").disabled = false;
+    $("btnOpen").textContent = "Open both doors";
+    hideCommands();
+    setStatus("");
+    startMessage("");
+    show("vStart");
+  }
+
+  // ---- wiring ---------------------------------------------------------------
+
+  $("btnOpen").onclick = open;
+  $("btnApprove").onclick = function () { decide("approve"); };
+  $("btnReject").onclick = function () { decide("reject"); };
+  $("btnAgain").onclick = reset;
+
+  var confButtons = document.querySelectorAll(".conf");
+  for (var i = 0; i < confButtons.length; i++) {
+    confButtons[i].onclick = function () { confide(this.getAttribute("data-conf")); };
+  }
+
+  var commandButtons = document.querySelectorAll(".showCommand");
+  for (var b = 0; b < commandButtons.length; b++) {
+    commandButtons[b].onclick = function () {
+      var box = this.parentNode.querySelector(".command") || this.parentNode.parentNode.querySelector(".command");
+      box.hidden = !box.hidden;
+      this.textContent = box.hidden ? "Show the real command" : "Hide the command";
+    };
+  }
+
+  TG.fitStage();
+  reset();
+  refreshScore();
+  pollTimer = setInterval(poll, POLL_MS);
+  setInterval(refreshScore, SCORE_MS);
+  window.requestAnimationFrame(draw);
+})();
