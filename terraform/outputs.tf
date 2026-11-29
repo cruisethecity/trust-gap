@@ -47,3 +47,13 @@ output "api_url" {
   description = "Base address of the public API."
   value       = aws_apigatewayv2_api.public.api_endpoint
 }
+
+output "play_screen_url" {
+  description = "Web address of the play view, for the touch screen. Add ?rehearsal to practise without moving the score."
+  value       = "https://${aws_cloudfront_distribution.screens.domain_name}/play.html"
+}
+
+output "big_screen_url" {
+  description = "Web address of the big view, for the second screen."
+  value       = "https://${aws_cloudfront_distribution.screens.domain_name}/big.html"
+}

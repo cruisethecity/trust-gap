@@ -145,7 +145,12 @@ resource "aws_apigatewayv2_api" "public" {
   # the function so that a throttled request, which never reaches the
   # function, still carries the headers a browser needs to read the answer.
   cors_configuration {
-    allow_origins = var.allowed_origins
+    # The fixed list, plus the address the two screens are served from. See
+    # screens.tf.
+    allow_origins = concat(
+      var.allowed_origins,
+      ["https://${aws_cloudfront_distribution.screens.domain_name}"],
+    )
     allow_methods = ["GET", "POST", "OPTIONS"]
     allow_headers = ["content-type"]
     max_age       = 600

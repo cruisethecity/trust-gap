@@ -135,6 +135,9 @@ says nothing about how long a person takes.
   of the API function.
 - Nothing about a visitor is stored or logged: no address, no browser string,
   no name.
+- The two screens are served from a private bucket through CloudFront. The
+  pages carry a content security policy that names the only places they may
+  load from, and no request logs are kept there either.
 
 ## The model
 
@@ -225,15 +228,28 @@ door is opened.
 .venv/bin/python scripts/score_ai.py --set hard   # the harder set
 ```
 
-**Screens.** Point `web/config.js` at your API address, then:
+**Screens.** The deploy also publishes the two screens at a web address, so a
+screen needs only a browser. First put your own API's address, from
+`terraform output api_url`, in `web/config.js` and apply once more so that
+change is published.
+
+```bash
+cd terraform
+terraform output play_screen_url    # the door view, for a touch screen
+terraform output big_screen_url     # the figures, for a second screen
+```
+
+Add `?rehearsal` to the end of the door view's address to practise without
+moving the score. After changing any file in `web/`, `terraform apply`
+publishes it again.
+
+To work on the screens on your own machine, serve the folder and open
+`http://localhost:5173/play.html`. Use `localhost` in the address and not
+`127.0.0.1`: the API accepts pages from the first and refuses the second.
 
 ```bash
 python3 -m http.server 5173 -d web
 ```
-
-Open `http://localhost:5173/play.html` on a touch screen for the door view,
-and `http://localhost:5173/big.html` on a second screen for the figures. Add
-`?rehearsal` to the door view to practise without moving the score.
 
 **Remove everything.** The audit trail's bucket has to be emptied by hand
 first. Terraform will not delete a bucket that still holds log files. The
