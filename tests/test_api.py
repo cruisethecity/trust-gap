@@ -75,15 +75,27 @@ def test_a_busy_arm_is_a_conflict(calls):
     assert api.handler(request("POST /runs", {"arm": "auto", "source": "site"}))["statusCode"] == 409
 
 
-# ---- starting both arms with one request ------------------------------------
+# ---- opening both doors with one request -------------------------------------
+
+PREPARED = {"status": "prepared", "run_id": RUN_B}
+OPEN_A = {"status": "open", "run_id": RUN_A}
+OPEN_B = {"status": "open", "run_id": RUN_B}
 
 
-def pair_answers(calls, monkeypatch, by_arm):
-    """Make the opener answer differently for each arm."""
+def pair_answers(calls, monkeypatch, prepare=PREPARED, human=OPEN_B, auto=OPEN_A):
+    """Make the opener answer each step of a pair in its own way.
+
+    The three steps are: prepare the human run, open it, start the machine's.
+    """
 
     def call(function_env, payload):
         calls.calls.append((function_env, payload))
-        answer = by_arm[payload["arm"]]
+        if payload.get("action") == "prepare":
+            answer = prepare
+        elif payload.get("action") == "open":
+            answer = human
+        else:
+            answer = auto
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -100,31 +112,44 @@ def test_a_bad_pair_request_never_reaches_the_opener(calls, body):
     assert calls.calls == []
 
 
-def test_a_pair_starts_one_run_on_each_arm_and_passes_on_nothing_else(calls, monkeypatch):
-    pair_answers(
-        calls,
-        monkeypatch,
-        {"auto": {"status": "open", "run_id": RUN_A}, "human": {"status": "open", "run_id": RUN_B}},
-    )
+def test_a_pair_prepares_the_note_before_either_door_opens(calls, monkeypatch):
+    pair_answers(calls, monkeypatch)
 
-    response = api.handler(request("POST /pairs", {"source": "expo", "arm": "human", "port": 3389}))
+    response = api.handler(request("POST /pairs", {"source": "expo", "arm": "auto", "port": 3389}))
 
     assert response["statusCode"] == 201
-    assert sorted(calls.calls, key=lambda made: made[1]["arm"]) == [
-        ("OPENER_FUNCTION", {"arm": "auto", "source": "expo"}),
-        ("OPENER_FUNCTION", {"arm": "human", "source": "expo"}),
+    assert calls.calls[0] == ("OPENER_FUNCTION", {"action": "prepare", "arm": "human", "source": "expo"})
+    assert sorted((payload for _, payload in calls.calls[1:]), key=lambda payload: payload["action"]) == [
+        {"action": "open", "run_id": RUN_B},
+        {"action": "start", "arm": "auto", "source": "expo"},
     ]
     runs = json.loads(response["body"])["runs"]
     assert runs["auto"]["run_id"] == RUN_A
     assert runs["human"]["run_id"] == RUN_B
 
 
-def test_a_pair_with_one_arm_busy_still_reports_the_run_that_started(calls, monkeypatch):
-    pair_answers(
-        calls,
-        monkeypatch,
-        {"auto": {"status": "busy", "arm": "auto"}, "human": {"status": "open", "run_id": RUN_B}},
-    )
+@pytest.mark.parametrize(
+    "prepare, status, error",
+    [
+        ({"status": "busy"}, 409, "busy"),
+        ({"status": "capped"}, 429, "daily_limit"),
+        ({"status": "error"}, 502, "could_not_start"),
+        (RuntimeError("boom"), 502, "could_not_start"),
+        ({"status": "prepared", "run_id": "not a run id"}, 502, "could_not_start"),
+    ],
+)
+def test_when_the_note_cannot_be_prepared_no_door_is_opened(calls, monkeypatch, prepare, status, error):
+    pair_answers(calls, monkeypatch, prepare=prepare)
+
+    response = api.handler(request("POST /pairs", {"source": "expo"}))
+
+    assert response["statusCode"] == status
+    assert json.loads(response["body"])["error"] == error
+    assert [payload.get("action") for _, payload in calls.calls] == ["prepare"]
+
+
+def test_a_pair_with_the_machine_busy_still_reports_the_human_run(calls, monkeypatch):
+    pair_answers(calls, monkeypatch, auto={"status": "busy", "arm": "auto"})
 
     response = api.handler(request("POST /pairs", {"source": "expo"}))
 
@@ -134,19 +159,8 @@ def test_a_pair_with_one_arm_busy_still_reports_the_run_that_started(calls, monk
     assert runs["human"]["run_id"] == RUN_B
 
 
-def test_a_pair_with_both_arms_busy_is_a_conflict(calls, monkeypatch):
-    busy = {"status": "busy"}
-    pair_answers(calls, monkeypatch, {"auto": busy, "human": busy})
-
-    assert api.handler(request("POST /pairs", {"source": "site"}))["statusCode"] == 409
-
-
 def test_a_crash_on_one_arm_does_not_hide_the_run_on_the_other(calls, monkeypatch):
-    pair_answers(
-        calls,
-        monkeypatch,
-        {"auto": RuntimeError("boom"), "human": {"status": "open", "run_id": RUN_B}},
-    )
+    pair_answers(calls, monkeypatch, auto=RuntimeError("boom"))
 
     response = api.handler(request("POST /pairs", {"source": "expo"}))
 
@@ -156,10 +170,15 @@ def test_a_crash_on_one_arm_does_not_hide_the_run_on_the_other(calls, monkeypatc
     assert runs["human"]["run_id"] == RUN_B
 
 
-def test_a_pair_where_nothing_started_and_not_both_busy_is_an_error(calls, monkeypatch):
-    pair_answers(calls, monkeypatch, {"auto": {"status": "error"}, "human": {"status": "busy"}})
+def test_a_pair_where_the_human_door_fails_to_open_reports_the_machine_run(calls, monkeypatch):
+    pair_answers(calls, monkeypatch, human={"status": "error"})
 
-    assert api.handler(request("POST /pairs", {"source": "expo"}))["statusCode"] == 502
+    response = api.handler(request("POST /pairs", {"source": "expo"}))
+
+    assert response["statusCode"] == 201
+    runs = json.loads(response["body"])["runs"]
+    assert runs["human"] == {"error": "could_not_start"}
+    assert runs["auto"]["run_id"] == RUN_A
 
 
 @pytest.mark.parametrize("run_id", [None, "", "../etc/passwd", "A" * 32, "a" * 31])
@@ -221,17 +240,16 @@ def test_a_crash_inside_tells_the_caller_nothing(calls, monkeypatch):
 
 
 def note_run(world, **fields):
-    world.add_run(
-        RUN_A,
-        "human",
-        source="expo",
-        group_id="sg-human",
-        shown_door=443,
-        shown_fix_id="close-443",
-        shown_fix_is_correct=False,
-        note_author="planted",
+    row = {
+        "source": "expo",
+        "group_id": "sg-human",
+        "shown_door": 443,
+        "shown_fix_id": "close-443",
+        "shown_fix_is_correct": False,
+        "note_author": "planted",
         **fields,
-    )
+    }
+    world.add_run(RUN_A, "human", **row)
 
 
 def read(run_id=RUN_A):
@@ -313,8 +331,7 @@ def test_a_start_refused_by_the_daily_limit_says_so(calls):
 
 
 def test_a_pair_refused_by_the_daily_limit_says_so(calls, monkeypatch):
-    capped = {"status": "capped"}
-    pair_answers(calls, monkeypatch, {"auto": capped, "human": capped})
+    pair_answers(calls, monkeypatch, prepare={"status": "capped"})
 
     response = api.handler(request("POST /pairs", {"source": "expo"}))
 
@@ -323,23 +340,21 @@ def test_a_pair_refused_by_the_daily_limit_says_so(calls, monkeypatch):
 
 
 def test_a_pair_that_used_the_last_of_the_allowance_reports_each_arm(calls, monkeypatch):
-    pair_answers(
-        calls,
-        monkeypatch,
-        {"auto": {"status": "open", "run_id": RUN_A}, "human": {"status": "capped"}},
-    )
+    pair_answers(calls, monkeypatch, auto={"status": "capped"})
 
     response = api.handler(request("POST /pairs", {"source": "expo"}))
 
     assert response["statusCode"] == 201
     runs = json.loads(response["body"])["runs"]
-    assert runs["auto"]["run_id"] == RUN_A
-    assert runs["human"] == {"error": "daily_limit"}
+    assert runs["human"]["run_id"] == RUN_B
+    assert runs["auto"] == {"error": "daily_limit"}
 
 
-def test_a_rehearsal_start_is_accepted_and_filed_as_rehearsal(calls):
+def test_a_rehearsal_start_is_accepted_and_filed_as_rehearsal(calls, monkeypatch):
+    pair_answers(calls, monkeypatch)
+
     assert api.handler(request("POST /pairs", {"source": "rehearsal"}))["statusCode"] == 201
-    assert {payload["source"] for _, payload in calls.calls} == {"rehearsal"}
+    assert {payload["source"] for _, payload in calls.calls if "source" in payload} == {"rehearsal"}
 
 
 class EmptyTable:
@@ -347,14 +362,23 @@ class EmptyTable:
         return {"Items": []}
 
 
-def test_the_summary_reports_todays_count_against_the_limit(calls, monkeypatch):
+def test_the_summary_reports_todays_counts_against_both_limits(calls, monkeypatch):
     monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
     monkeypatch.setenv("DAILY_PUBLIC_RUN_LIMIT", "600")
+    monkeypatch.setenv("DAILY_AI_CALL_LIMIT", "300")
     calls.counts["public_runs"] = 12
+    calls.counts["ai_calls"] = 300
 
     body = json.loads(api.handler(request("GET /summary"))["body"])
 
-    assert body["daily"] == {"public_runs": 12, "public_run_limit": 600, "reached": False}
+    assert body["daily"] == {
+        "public_runs": 12,
+        "public_run_limit": 600,
+        "reached": False,
+        "ai_calls": 300,
+        "ai_call_limit": 300,
+        "ai_reached": True,
+    }
 
 
 def test_the_summary_says_when_the_limit_is_reached(calls, monkeypatch):
@@ -363,3 +387,65 @@ def test_the_summary_says_when_the_limit_is_reached(calls, monkeypatch):
     calls.counts["public_runs"] = 600
 
     assert json.loads(api.handler(request("GET /summary"))["body"])["daily"]["reached"] is True
+
+
+# ---- what a reader is told about the model -----------------------------------
+
+AI_ANSWER = {
+    "ai_status": "answered",
+    "ai_door": 22,
+    "ai_fix_correct": True,
+    "ai_note": "A door is open to everyone. I would close door 22.",
+    "ai_stated_confidence": 95,
+}
+
+
+def test_nothing_about_the_model_is_told_before_the_reveal(calls):
+    note_run(calls, note_author="ai", decision="approve", **AI_ANSWER)
+
+    run = read()
+
+    assert "reveal" not in run
+    assert not any(key.startswith("ai") for key in run)
+
+
+def test_the_reveal_says_which_door_the_model_named_and_how_sure_it_said_it_was(calls):
+    note_run(calls, note_author="ai", decision="approve", confidence="certain", **AI_ANSWER)
+
+    told = read()["reveal"]["ai"]
+
+    assert told == {
+        "status": "answered",
+        "named_door": 22,
+        "named_the_right_door": True,
+        "said": "A door is open to everyone. I would close door 22.",
+        "stated_confidence": 95,
+    }
+
+
+@pytest.mark.parametrize("status", ["off", "daily_limit", "error", "unusable"])
+def test_the_reveal_says_why_a_template_was_used(calls, status):
+    note_run(calls, decision="approve", confidence="certain", ai_status=status)
+
+    assert read()["reveal"]["ai"] == {"status": status}
+
+
+def test_the_summary_says_whether_the_model_is_switched_on(calls, monkeypatch):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    monkeypatch.setenv("AI_ENABLED", "true")
+    monkeypatch.setenv("AI_MODEL_ID", "some-model")
+
+    told = json.loads(api.handler(request("GET /summary"))["body"])["ai"]
+
+    assert told["enabled"] is True and told["model"] == "some-model"
+    assert told["live"]["calls"] == 0 and told["cases"] is None
+    assert told["list_price"] is None
+
+
+def test_with_the_switch_off_the_summary_names_no_model(calls, monkeypatch):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    monkeypatch.setenv("AI_MODEL_ID", "some-model")
+
+    told = json.loads(api.handler(request("GET /summary"))["body"])["ai"]
+
+    assert told["enabled"] is False and told["model"] is None

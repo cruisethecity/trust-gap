@@ -5,6 +5,7 @@ One table holds two kinds of row, told apart by the start of the key:
     RUN#<run id>         one row per run of the test
     LOCK#<arm>           present only while a run is using that arm's group
     COUNT#<kind>#<day>   how many of one kind of thing have happened that day
+    CASE#<batch>#<n>     one scored test case sent to the model, see ai.py
 """
 
 from __future__ import annotations

@@ -4,10 +4,27 @@ It plants the risky rule on one arm's security group and records when.
 
 Input
 -----
-    {"arm": "auto" | "human", "source": "schedule" | "trial" | "site" | "expo"}
+    {"arm": "auto" | "human", "source": ..., "action": "start" | "prepare"}
+    {"action": "open", "run_id": "<run id from a prepare>"}
 
-Both values are checked against fixed lists. Nothing else in the event is
-read. The rule itself comes from rules.py and cannot be changed by the caller.
+Arm and source are checked against fixed lists. A run id must have the exact
+shape of one and must belong to a run this function prepared. Nothing else in
+the event is read. The rule itself comes from rules.py and cannot be changed
+by the caller.
+
+Two halves
+----------
+Starting a run has a slow half and a fast half.
+
+Prepare: take the lock, count the run, settle the note, write the row.
+         On the human arm this can include asking a model to name the door,
+         which takes about a second.
+Open:    add the rule and stamp the time.
+
+"start" does both in one go. "prepare" and "open" let a caller do the slow
+half for the human arm first and then open both arms at the same moment, so
+one press opens both doors together and the model's thinking time is not
+counted as time a door stood open.
 
 Steps, in this order on purpose
 -------------------------------
@@ -15,15 +32,16 @@ Steps, in this order on purpose
    Then, for a run asked for through the public API, take one from today's
    allowance. If none is left, give the lock back and say "capped". Runs from
    the timer and the trial script are not counted.
-2. Write the run's row with status "opening". The row exists before the rule
-   does, so the detector can never see a rule it has no row for. On the human
-   arm the row also records which note the person will be shown. See notes.py.
-3. Add the rule.
-4. Stamp opened_at from our own clock, read the moment AWS confirmed the
+2. Settle the note for a human arm run. See notes.py and ai.py.
+3. Write the run's row with status "opening". The row exists before the rule
+   does, so the detector can never see a rule it has no row for.
+4. Add the rule.
+5. Stamp opened_at from our own clock, read the moment AWS confirmed the
    rule was added, and set status "open".
 
-If step 3 fails, the row is marked "error" and the lock is released, so one
-failed run cannot block the arm.
+If step 4 fails, the row is marked "error" and the lock is released, so one
+failed run cannot block the arm. A run that is prepared and never opened
+holds its lock until the sweeper frees it.
 """
 
 from __future__ import annotations
@@ -37,10 +55,12 @@ from typing import Any
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from trust_gap import notes, rules, store
+from trust_gap import ai, notes, rules, store
 
 LOGGER = logging.getLogger()
 LOGGER.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
+
+ACTIONS = ("start", "prepare", "open")
 
 _EC2 = None
 
@@ -56,6 +76,7 @@ def reset_clients() -> None:
     """Drop cached clients. Used by the tests."""
     global _EC2
     _EC2 = None
+    ai.reset_clients()
     store.reset_clients()
 
 
@@ -69,15 +90,29 @@ def log(message: str, **fields: Any) -> None:
 
 
 def handler(event: dict, context: Any = None) -> dict:
+    action = event.get("action", "start")
+    if action not in ACTIONS:
+        log("rejected input", action=str(action))
+        return {"status": "rejected", "reason": "action not in the fixed list"}
+
+    if action == "open":
+        return _open_prepared(event.get("run_id"))
+
     arm = event.get("arm")
     source = event.get("source")
-
     if arm not in rules.ARMS or source not in rules.SOURCES:
         log("rejected input", arm=str(arm), source=str(source))
         return {"status": "rejected", "reason": "arm or source not in the fixed list"}
 
+    prepared = _prepare(arm, source)
+    if prepared["status"] != "prepared" or action == "prepare":
+        return prepared
+    return _open(prepared["run_id"], arm, source)
+
+
+def _prepare(arm: str, source: str) -> dict:
+    """The slow half: lock, count, settle the note, write the row."""
     run_id = uuid.uuid4().hex
-    group_id = group_ids()[arm]
 
     if not store.take_lock(arm, run_id):
         log("arm busy", arm=arm)
@@ -94,9 +129,23 @@ def handler(event: dict, context: Any = None) -> dict:
 
     # Only the human arm is shown a note. Which note is settled here, before
     # the rule exists, and stored with the run so it cannot change later.
-    note = {}
+    note: dict = {}
     if arm == "human":
-        note = notes.choose_note(source, os.environ.get("PLANTED_RATE", "0"))
+        asked: dict = {}
+        ai_result = None
+        if source in rules.PUBLIC_SOURCES:
+            # The model is asked on every public run, including the ones that
+            # will be shown a planted note. That keeps the wait the same for
+            # every run, so how long the door takes to open cannot give a
+            # planted note away, and it scores the model on every run.
+            ai_result = ai.consult()
+            asked = ai.run_fields(ai_result)
+        note = {
+            **notes.choose_note(
+                source, os.environ.get("PLANTED_RATE", "0"), ai_result=ai_result
+            ),
+            **asked,
+        }
 
     requested_at, requested_at_ms = store.now()
     store.table().put_item(
@@ -105,17 +154,47 @@ def handler(event: dict, context: Any = None) -> dict:
             "run_id": run_id,
             "arm": arm,
             "source": source,
-            "group_id": group_id,
+            "group_id": group_ids()[arm],
             "status": "opening",
             "open_requested_at": requested_at,
             "open_requested_at_ms": requested_at_ms,
             **note,
         }
     )
+    log("prepared", run_id=run_id, arm=arm, source=source, ai_status=note.get("ai_status"))
+    return {"status": "prepared", "run_id": run_id, "arm": arm, "source": source}
 
+
+def _open_prepared(run_id: Any) -> dict:
+    """Open a run that an earlier call prepared.
+
+    The run id is the only thing taken from the caller, and it only selects
+    a row. The arm, the group and the rule all come from this side. A run can
+    be opened once: a repeated or late call is refused before any rule is
+    touched.
+    """
+    if not rules.is_run_id(run_id):
+        log("rejected input", action="open")
+        return {"status": "rejected", "reason": "not a run id"}
+
+    row = store.get(store.run_key(run_id))
+    if not row or row.get("arm") not in rules.ARMS or row.get("status") != "opening":
+        log("nothing to open", run_id=run_id)
+        return {"status": "rejected", "reason": "no prepared run with that id"}
+
+    started_at, _ = store.now()
+    if not store.stamp(run_id, "open_started_at", {"open_started_at": started_at}):
+        log("already opening", run_id=run_id)
+        return {"status": "rejected", "reason": "that run is already being opened"}
+
+    return _open(run_id, row["arm"], str(row.get("source")))
+
+
+def _open(run_id: str, arm: str, source: str) -> dict:
+    """The fast half: add the rule and stamp the time."""
     try:
         ec2().authorize_security_group_ingress(
-            GroupId=group_id,
+            GroupId=group_ids()[arm],
             IpPermissions=[rules.risky_permission(run_id)],
         )
     except (ClientError, BotoCoreError) as error:

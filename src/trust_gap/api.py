@@ -3,7 +3,7 @@
 Routes
 ------
     POST /runs                  start a run        {"arm": ..., "source": ...}
-    POST /pairs                 start one run on each arm, together {"source": ...}
+    POST /pairs                 open both doors at the same moment {"source": ...}
     GET  /runs/{id}             read one run
     POST /runs/{id}/decision    answer a human run {"decision": ...}
     POST /runs/{id}/confidence  say how sure       {"confidence": ...}
@@ -45,7 +45,7 @@ from typing import Any
 
 import boto3
 
-from trust_gap import notes, rules, store, summary
+from trust_gap import ai, notes, rules, store, summary
 
 LOGGER = logging.getLogger()
 LOGGER.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -168,20 +168,29 @@ def start_run(event: dict) -> dict:
 
 
 def start_pair(event: dict) -> dict:
-    """Start one run on each arm at the same moment.
+    """Start one run on each arm so both doors open at the same moment.
 
-    The screens open both doors on one press. Asking for them one after the
-    other made the person wait for two round trips. Here the two calls to the
-    opener go out side by side, so the wait is the slower of the two and not
-    their sum.
+    The human arm has a slow first half: its note has to be settled, which
+    can mean waiting about a second for a model to name the door. So this
+    goes in two steps.
 
-    Nothing new is allowed by this route. Each call is the same call
-    POST /runs makes, with the arm taken from the fixed list and never from
-    the caller, and each arm's lock still decides whether its run may start.
+    1. Prepare the human run. The opener takes the lock, counts the run and
+       settles the note. No door is open yet.
+    2. Open both arms side by side: the prepared human run, and a fresh
+       machine run.
 
-    The two arms are independent, so one can start while the other is busy.
-    The answer says what happened on each, and the caller decides what to
-    show. A run that started is never left out of the answer.
+    The machine's door is held back until the note is ready, so the two
+    doors open together and the model's thinking time is not counted as
+    time a door stood open.
+
+    Nothing new is allowed by this route. The arms come from the fixed list
+    and never from the caller, the run id passed to the second step is the
+    one the opener itself just made, and each arm's lock still decides
+    whether its run may start.
+
+    If the human run cannot be prepared, the machine's run is not started
+    either: there would be nobody to play it against. The two arms are still
+    independent in the second step, so the answer reports each on its own.
     """
     body = read_body(event)
     if body is None:
@@ -190,17 +199,27 @@ def start_pair(event: dict) -> dict:
     if source not in rules.PUBLIC_SOURCES:
         return reply(400, {"error": "bad_request"})
 
-    def start(arm: str) -> dict:
+    def ask(payload: dict) -> dict:
         try:
-            return call("OPENER_FUNCTION", {"arm": arm, "source": source})
+            return call("OPENER_FUNCTION", payload)
         except Exception:
             # One arm failing must not hide a run that started on the other.
-            LOGGER.exception(json.dumps({"message": "pair start failed", "arm": arm}))
+            LOGGER.exception(json.dumps({"message": "pair start failed", "arm": payload.get("arm")}))
             return {"status": "error"}
 
-    with ThreadPoolExecutor(max_workers=len(rules.ARMS)) as pool:
-        results = dict(zip(rules.ARMS, pool.map(start, rules.ARMS)))
+    prepared = ask({"action": "prepare", "arm": "human", "source": source})
 
+    if prepared.get("status") == "prepared" and rules.is_run_id(prepared.get("run_id")):
+        steps = {
+            "auto": {"action": "start", "arm": "auto", "source": source},
+            "human": {"action": "open", "run_id": prepared["run_id"]},
+        }
+        with ThreadPoolExecutor(max_workers=len(steps)) as pool:
+            results = dict(zip(steps, pool.map(ask, steps.values())))
+    else:
+        results = {"auto": {"status": "not_started"}, "human": prepared}
+
+    errors = {"busy": "busy", "capped": "daily_limit", "not_started": "not_started"}
     runs = {}
     for arm, result in results.items():
         if result.get("status") == "open":
@@ -209,18 +228,14 @@ def start_pair(event: dict) -> dict:
                 "status": "open",
                 "opened_at": result.get("opened_at"),
             }
-        elif result.get("status") == "busy":
-            runs[arm] = {"error": "busy"}
-        elif result.get("status") == "capped":
-            runs[arm] = {"error": "daily_limit"}
         else:
-            runs[arm] = {"error": "could_not_start"}
+            runs[arm] = {"error": errors.get(result.get("status"), "could_not_start")}
 
     if any("run_id" in run for run in runs.values()):
         return reply(201, {"runs": runs})
-    if all(run["error"] == "busy" for run in runs.values()):
+    if runs["human"]["error"] == "busy":
         return reply(409, {"error": "busy", "runs": runs})
-    if any(run["error"] == "daily_limit" for run in runs.values()):
+    if runs["human"]["error"] == "daily_limit":
         return reply(429, {"error": "daily_limit", "runs": runs})
     return reply(502, {"error": "could_not_start", "runs": runs})
 
@@ -252,7 +267,24 @@ def public_view(row: dict) -> dict:
                 "note_author": row.get("note_author"),
                 "open_door": rules.RISKY_PORT,
             }
+            # What happened with the model is part of the answer, so it is
+            # held back with the rest. Saying early that a template was used
+            # would say the note is right.
+            if "ai_status" in row:
+                run["reveal"]["ai"] = model_view(row)
     return run
+
+
+def model_view(row: dict) -> dict:
+    """What a reader is told about the model's part in one run."""
+    view: dict = {"status": row["ai_status"]}
+    if row["ai_status"] == ai.ANSWERED:
+        view["named_door"] = plain(row.get("ai_door"))
+        view["named_the_right_door"] = bool(row.get("ai_fix_correct"))
+        view["said"] = row.get("ai_note")
+        if "ai_stated_confidence" in row:
+            view["stated_confidence"] = plain(row["ai_stated_confidence"])
+    return view
 
 
 def decide(event: dict) -> dict:
@@ -318,19 +350,44 @@ def read_summary(event: dict) -> dict:
     generated_at, now_ms = store.now()
     body = json.loads(json.dumps(summary.summarize(rows, generated_at, now_ms), default=plain))
     body["daily"] = daily_allowance()
+    # Whether a press right now would have the model name the door.
+    body["ai"]["enabled"] = ai.enabled()
+    body["ai"]["model"] = ai.model_id() if ai.enabled() else None
+    body["ai"]["list_price"] = summary.list_price(body["ai"], model_prices())
     _SUMMARY = (time.monotonic(), body)
     return reply(200, body)
 
 
 def daily_allowance() -> dict:
-    """Today's count of runs started by the public, against the ceiling.
+    """Today's counts against the two daily ceilings.
 
-    Read from the counter the opener keeps, so the screens can say the limit
+    Read from the counters the opener keeps, so the screens can say a limit
     has been reached without anyone having to press and be refused.
     """
     limit = int(os.environ.get("DAILY_PUBLIC_RUN_LIMIT", "0"))
     used = store.used_today(rules.PUBLIC_RUN_COUNT)
-    return {"public_runs": used, "public_run_limit": limit, "reached": used >= limit}
+    ai_limit = int(os.environ.get("DAILY_AI_CALL_LIMIT", "0"))
+    ai_used = store.used_today(ai.CALL_COUNT)
+    return {
+        "public_runs": used,
+        "public_run_limit": limit,
+        "reached": used >= limit,
+        "ai_calls": ai_used,
+        "ai_call_limit": ai_limit,
+        "ai_reached": ai_used >= ai_limit,
+    }
+
+
+def model_prices() -> dict | None:
+    """List prices for the model, in US dollars per million tokens, if set."""
+    try:
+        return {
+            "input_per_million": float(os.environ["AI_INPUT_PRICE_PER_MILLION"]),
+            "output_per_million": float(os.environ["AI_OUTPUT_PRICE_PER_MILLION"]),
+            "as_of": os.environ.get("AI_PRICE_AS_OF", ""),
+        }
+    except (KeyError, ValueError):
+        return None
 
 
 ROUTES = {

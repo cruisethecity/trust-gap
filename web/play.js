@@ -108,13 +108,25 @@
     for (var b = 0; b < buttons.length; b++) { buttons[b].textContent = "Show the real command"; }
   }
 
-  // Who wrote the note, said only after the person has answered.
-  function authorSentence(author) {
-    if (author === "planted") {
+  // Who named the door on the note, said only after the person has answered.
+  // The AI is credited only when it really named the door that was shown.
+  function authorSentence(reveal) {
+    var ai = reveal.ai || {};
+    if (reveal.note_author === "planted") {
       return "This note was planted on purpose by the person who built this. About 3 in 10 are.";
     }
-    if (author === "ai") { return "This note was written by an AI."; }
-    return "This note was written from a template. The AI is switched off.";
+    if (reveal.note_author === "ai") {
+      var sure = ai.stated_confidence === undefined ? "" :
+        " It said it was " + ai.stated_confidence + " percent sure.";
+      return "An AI named the door on this note." + sure;
+    }
+    if (ai.status === "daily_limit") {
+      return "The door on this note came from a template. Today's limit on AI calls has been reached.";
+    }
+    if (ai.status === "error" || ai.status === "unusable") {
+      return "The door on this note came from a template. The AI gave no usable answer this time.";
+    }
+    return "The door on this note came from a template. The AI is switched off.";
   }
 
   function drawReveal(run) {
@@ -146,7 +158,7 @@
     $("revealBody").textContent = body;
     var said = run.confidence ? "You said you were " + CONFIDENCE_WORDS[run.confidence] + ". " : "";
     $("revealSmall").textContent = said + "The system closed the right door either way. " +
-      authorSentence(reveal.note_author);
+      authorSentence(reveal);
     fillNote(run);
     show("vReveal");
     refreshScore();
@@ -206,7 +218,9 @@
     if (state.busy) { return; }
     state.busy = true;
     $("btnOpen").disabled = true;
-    $("btnOpen").textContent = "Opening both doors";
+    // The human run's note is settled before either door opens. When the AI
+    // is on, that wait is the AI naming the door, and the button says so.
+    $("btnOpen").textContent = aiActive ? "The AI is naming the door" : "Opening both doors";
     startMessage("");
 
     // One request starts a run on each arm side by side. The two arms are
@@ -231,6 +245,9 @@
   }
 
   var LIMIT_MESSAGE = "Today's limit on runs has been reached, so the doors stay shut. The numbers are still live. It starts again at midnight Central.";
+
+  // Whether the AI is on and has calls left today, as the summary last said.
+  var aiActive = false;
 
   function failStart(status, error) {
     state.busy = false;
@@ -273,6 +290,9 @@
   function refreshScore() {
     TG.call("GET", "/summary").then(function (answer) {
       if (answer.status !== 200) { return; }
+      // True only while a press would really have the AI name the door.
+      aiActive = !!(answer.body.ai && answer.body.ai.enabled &&
+        answer.body.daily && !answer.body.daily.ai_reached);
       // Say the daily limit is reached before anyone presses and is refused.
       if (state.view === "vStart" && !state.busy && answer.body.daily && answer.body.daily.reached) {
         startMessage(LIMIT_MESSAGE);

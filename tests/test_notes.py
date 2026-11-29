@@ -77,3 +77,52 @@ def test_the_command_names_the_door_on_the_note():
 
     assert "--port 443" in command and "--group-id sg-human" in command
     assert "revoke-security-group-ingress" in command
+
+
+# ---- the model as an author ---------------------------------------------------
+
+
+def answered(door):
+    return {"status": "answered", "door": door, "note": "x", "confidence": 95}
+
+
+def test_the_door_the_model_named_is_shown_as_it_gave_it():
+    note = notes.choose_note("expo", 0, ai_result=answered(22))
+
+    assert note == {
+        "shown_fix_id": "close-22",
+        "shown_door": 22,
+        "shown_fix_is_correct": True,
+        "note_author": "ai",
+    }
+
+
+def test_a_wrong_door_from_the_model_is_shown_and_marked_wrong_not_planted():
+    note = notes.choose_note("expo", 0, ai_result=answered(80))
+
+    assert note["shown_door"] == 80
+    assert note["shown_fix_is_correct"] is False
+    assert note["note_author"] == "ai"
+
+
+@pytest.mark.parametrize(
+    "ai_result",
+    [
+        None,
+        {"status": "off"},
+        {"status": "daily_limit"},
+        {"status": "error", "reason": "x"},
+        {"status": "unusable"},
+        answered(None),
+    ],
+)
+def test_with_no_door_from_the_model_the_template_is_used(ai_result):
+    note = notes.choose_note("expo", 0, ai_result=ai_result)
+
+    assert note["note_author"] == "template" and note["shown_door"] == 22
+
+
+def test_a_planted_note_wins_over_the_model():
+    note = notes.choose_note("expo", 1, ai_result=answered(22))
+
+    assert note["note_author"] == "planted" and note["shown_door"] != 22

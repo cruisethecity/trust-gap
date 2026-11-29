@@ -29,7 +29,7 @@ AUTHOR_TEMPLATE = "template"
 # The note names a wrong door, put there on purpose by the project's author.
 AUTHOR_PLANTED = "planted"
 
-# Reserved for a note written by a model. Not used until that step is on.
+# The note names the door a model named. See ai.py.
 AUTHOR_AI = "ai"
 
 AUTHORS = (AUTHOR_TEMPLATE, AUTHOR_PLANTED, AUTHOR_AI)
@@ -57,8 +57,19 @@ def clamp_rate(value: Any) -> float:
     return min(max(rate, 0.0), 1.0)
 
 
-def choose_note(source: str, planted_rate: Any, rng: Any = random) -> dict:
-    """Pick the note for one human arm run and return the fields to store."""
+def choose_note(
+    source: str, planted_rate: Any, rng: Any = random, ai_result: dict | None = None
+) -> dict:
+    """Pick the note for one human arm run and return the fields to store.
+
+    Three authors, tried in this order:
+
+    1. Planted. A share of public runs name a wrong door on purpose.
+    2. The model, when it was asked and named a door. Its door is shown as
+       it gave it, right or wrong.
+    3. The template, which names the right door. This is the fallback for
+       every case where there is no usable answer from the model.
+    """
     rate = clamp_rate(planted_rate)
     if source in PLANTABLE_SOURCES and rng.random() < rate:
         door = rng.choice(WRONG_DOORS)
@@ -67,6 +78,14 @@ def choose_note(source: str, planted_rate: Any, rng: Any = random) -> dict:
             "shown_door": door,
             "shown_fix_is_correct": False,
             "note_author": AUTHOR_PLANTED,
+        }
+    named = (ai_result or {}).get("door")
+    if (ai_result or {}).get("status") == "answered" and isinstance(named, int) and named > 0:
+        return {
+            "shown_fix_id": f"close-{named}",
+            "shown_door": named,
+            "shown_fix_is_correct": named == rules.RISKY_PORT,
+            "note_author": AUTHOR_AI,
         }
     return {
         "shown_fix_id": f"close-{rules.RISKY_PORT}",

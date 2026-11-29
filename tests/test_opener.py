@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from trust_gap import opener, store
+from trust_gap import ai, opener, store
+
+from conftest import RUN_A
 
 
 @pytest.mark.parametrize(
@@ -164,3 +166,169 @@ def test_a_rehearsal_run_can_be_shown_a_planted_note(recorder, monkeypatch):
     opener.handler({"arm": "human", "source": "rehearsal"})
 
     assert recorder.items[0]["note_author"] == "planted"
+
+
+# ---- the two halves: prepare, then open ---------------------------------------
+
+
+def test_an_unknown_action_is_refused_before_anything_else(world, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("nothing should be reached on a bad action")
+
+    monkeypatch.setattr(store, "take_lock", fail)
+    monkeypatch.setattr(opener, "ec2", fail)
+
+    assert opener.handler({"action": "close", "arm": "auto", "source": "expo"})["status"] == "rejected"
+
+
+def test_prepare_writes_the_row_and_adds_no_rule(recorder):
+    result = opener.handler({"action": "prepare", "arm": "human", "source": "expo"})
+
+    assert result["status"] == "prepared"
+    assert recorder.rules == []
+    assert recorder.items[0]["status"] == "opening"
+    assert recorder.items[0]["run_id"] == result["run_id"]
+
+
+def test_open_adds_the_rule_for_a_prepared_run(recorder, world):
+    world.add_run(RUN_A, "human", source="expo", status="opening")
+
+    result = opener.handler({"action": "open", "run_id": RUN_A})
+
+    assert result["status"] == "open" and result["run_id"] == RUN_A
+    assert [group for group, _ in recorder.rules] == ["sg-human"]
+
+
+def test_open_takes_the_arm_from_the_row_and_nothing_else_from_the_caller(recorder, world):
+    world.add_run(RUN_A, "human", source="expo", status="opening")
+
+    opener.handler({"action": "open", "run_id": RUN_A, "arm": "auto", "group_id": "sg-other", "port": 3389})
+
+    group, permissions = recorder.rules[0]
+    assert group == "sg-human"
+    assert permissions[0]["FromPort"] == 22
+
+
+@pytest.mark.parametrize("run_id", [None, "", "x", "A" * 32, "a" * 31, ["a" * 32]])
+def test_open_refuses_anything_that_is_not_a_run_id(recorder, world, run_id):
+    assert opener.handler({"action": "open", "run_id": run_id})["status"] == "rejected"
+    assert recorder.rules == []
+
+
+def test_open_refuses_a_run_that_does_not_exist(recorder, world):
+    assert opener.handler({"action": "open", "run_id": RUN_A})["status"] == "rejected"
+    assert recorder.rules == []
+
+
+@pytest.mark.parametrize("status", ["open", "awaiting_approval", "fixed", "timed_out", "error"])
+def test_open_refuses_a_run_that_is_past_the_opening_stage(recorder, world, status):
+    world.add_run(RUN_A, "human", source="expo", status=status)
+
+    assert opener.handler({"action": "open", "run_id": RUN_A})["status"] == "rejected"
+    assert recorder.rules == []
+
+
+def test_a_run_can_be_opened_only_once(recorder, world):
+    world.add_run(RUN_A, "human", source="expo", status="opening")
+
+    first = opener.handler({"action": "open", "run_id": RUN_A})
+    second = opener.handler({"action": "open", "run_id": RUN_A})
+
+    assert first["status"] == "open" and second["status"] == "rejected"
+    assert len(recorder.rules) == 1
+
+
+# ---- the model names the door -------------------------------------------------
+
+
+@pytest.fixture
+def model_says(monkeypatch):
+    """Make the model give a set answer, and count how often it is asked."""
+    asked = []
+
+    def install(result):
+        def consult():
+            asked.append(1)
+            return result
+
+        monkeypatch.setattr(ai, "consult", consult)
+        return asked
+
+    return install
+
+
+ANSWER = {
+    "status": "answered",
+    "door": 22,
+    "note": "A door is open to everyone. I would close door 22.",
+    "confidence": 95,
+    "input_tokens": 150,
+    "output_tokens": 60,
+}
+
+
+def test_the_door_the_model_named_goes_on_the_note_with_what_it_said(recorder, model_says):
+    model_says(ANSWER)
+
+    opener.handler({"arm": "human", "source": "expo"})
+
+    row = recorder.items[0]
+    assert row["note_author"] == "ai" and row["shown_door"] == 22
+    assert row["ai_status"] == "answered" and row["ai_fix_correct"] is True
+    assert row["ai_stated_confidence"] == 95
+    assert row["ai_input_tokens"] == 150 and row["ai_output_tokens"] == 60
+
+
+def test_a_wrong_door_from_the_model_is_shown_but_the_rule_added_is_still_the_fixed_one(recorder, model_says):
+    model_says({**ANSWER, "door": 80})
+
+    opener.handler({"arm": "human", "source": "expo"})
+
+    row = recorder.items[0]
+    assert row["shown_door"] == 80 and row["shown_fix_is_correct"] is False
+    assert row["note_author"] == "ai" and row["ai_fix_correct"] is False
+    assert recorder.rules[0][1][0]["FromPort"] == 22
+
+
+def test_the_model_is_asked_before_the_rule_exists(recorder, monkeypatch):
+    def consult():
+        assert recorder.rules == [], "the door must not be open while the model is thinking"
+        return ANSWER
+
+    monkeypatch.setattr(ai, "consult", consult)
+
+    assert opener.handler({"arm": "human", "source": "expo"})["status"] == "open"
+
+
+def test_a_planted_run_still_asks_the_model_and_keeps_its_answer(recorder, model_says, monkeypatch):
+    monkeypatch.setenv("PLANTED_RATE", "1")
+    asked = model_says(ANSWER)
+
+    opener.handler({"arm": "human", "source": "expo"})
+
+    row = recorder.items[0]
+    assert len(asked) == 1
+    assert row["note_author"] == "planted" and row["shown_door"] != 22
+    assert row["ai_status"] == "answered" and row["ai_door"] == 22
+
+
+@pytest.mark.parametrize("status", ["off", "daily_limit", "error", "unusable"])
+def test_with_no_answer_the_template_is_used_and_the_reason_is_stored(recorder, model_says, status):
+    model_says({"status": status})
+
+    assert opener.handler({"arm": "human", "source": "expo"})["status"] == "open"
+
+    row = recorder.items[0]
+    assert row["note_author"] == "template" and row["shown_door"] == 22
+    assert row["ai_status"] == status
+    assert "ai_door" not in row
+
+
+@pytest.mark.parametrize("event", [{"arm": "auto", "source": "expo"}, {"arm": "human", "source": "trial"}])
+def test_the_model_is_not_asked_for_the_machine_arm_or_a_trial(recorder, model_says, event):
+    asked = model_says(ANSWER)
+
+    opener.handler(event)
+
+    assert asked == []
+    assert not any(key.startswith("ai_") for key in recorder.items[0])

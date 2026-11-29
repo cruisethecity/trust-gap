@@ -117,6 +117,16 @@ resource "aws_lambda_function" "api" {
       # opener is what enforces it.
       DAILY_PUBLIC_RUN_LIMIT = tostring(var.daily_public_run_limit)
       DAY_RESET_UTC_HOUR     = tostring(var.day_reset_utc_hour)
+
+      # Read only here too: whether the model is on, today's count of calls
+      # to it, and the list prices used to show a calculated cost. This
+      # function has no permission to call the model.
+      AI_ENABLED                  = tostring(var.ai_enabled)
+      AI_MODEL_ID                 = var.ai_model_id
+      DAILY_AI_CALL_LIMIT         = tostring(var.daily_ai_call_limit)
+      AI_INPUT_PRICE_PER_MILLION  = tostring(var.ai_input_price_per_million)
+      AI_OUTPUT_PRICE_PER_MILLION = tostring(var.ai_output_price_per_million)
+      AI_PRICE_AS_OF              = var.ai_price_as_of
     }
   }
 

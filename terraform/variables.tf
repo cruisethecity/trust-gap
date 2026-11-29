@@ -101,3 +101,47 @@ variable "api_max_concurrency" {
   type        = number
   default     = 20
 }
+
+variable "ai_enabled" {
+  description = "Whether a model is asked to name the door on public human arm runs. Off by default. When off, the note comes from the template and the screen says so."
+  type        = bool
+  default     = false
+}
+
+variable "ai_model_id" {
+  description = "The Bedrock inference profile the model is called through. The opener's permission names this one profile and the models behind it, and nothing else."
+  type        = string
+  default     = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+}
+
+variable "daily_ai_call_limit" {
+  description = "Most calls to the model in one day. Past this, notes come from the template."
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.daily_ai_call_limit >= 0 && floor(var.daily_ai_call_limit) == var.daily_ai_call_limit
+    error_message = "The daily limit is a whole number, zero or more."
+  }
+}
+
+# List prices for the model above, in US dollars per million tokens, read from
+# the AWS price list for us-east-1. Used only to show a calculated cost. They
+# are not what AWS bills from, so check them again when the model changes.
+variable "ai_input_price_per_million" {
+  description = "List price of the model's input tokens, US dollars per million."
+  type        = number
+  default     = 1.10
+}
+
+variable "ai_output_price_per_million" {
+  description = "List price of the model's output tokens, US dollars per million."
+  type        = number
+  default     = 5.50
+}
+
+variable "ai_price_as_of" {
+  description = "The effective date of the price list the two prices above were read from."
+  type        = string
+  default     = "2026-11-01"
+}

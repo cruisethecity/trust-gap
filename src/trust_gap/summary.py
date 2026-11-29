@@ -154,6 +154,80 @@ def speed_score(rows: list[dict], now_ms: int | None = None) -> dict:
     return result
 
 
+# Statuses that mean the model was really called for a run.
+MODEL_WAS_CALLED = ("answered", "unusable", "error")
+
+
+def stated_confidence_groups(rows: list[dict]) -> list[dict]:
+    """Right answers out of all answers, for each confidence the model stated.
+
+    The stated value is used exactly as stored. Answers are grouped only when
+    the model gave the very same number.
+    """
+    groups: dict[str, dict] = {}
+    for row in rows:
+        if "ai_stated_confidence" not in row:
+            continue
+        stated = row["ai_stated_confidence"]
+        group = groups.setdefault(str(stated), {"stated": stated, "answers": 0, "right": 0})
+        group["answers"] += 1
+        group["right"] += 1 if row.get("ai_fix_correct") else 0
+    return sorted(groups.values(), key=lambda group: -group["answers"])
+
+
+def model_tally(rows: list[dict]) -> dict:
+    """How the model did over a set of rows that each record one answer."""
+    called = [row for row in rows if row.get("ai_status") in MODEL_WAS_CALLED]
+    answered = [row for row in called if row.get("ai_status") == "answered"]
+    return {
+        "calls": len(called),
+        "answers": len(answered),
+        "named_the_right_door": sum(1 for row in answered if row.get("ai_fix_correct")),
+        "no_usable_answer": len(called) - len(answered),
+        "by_stated_confidence": stated_confidence_groups(answered),
+        "input_tokens": sum(int(row.get("ai_input_tokens", 0)) for row in called),
+        "output_tokens": sum(int(row.get("ai_output_tokens", 0)) for row in called),
+    }
+
+
+def model_score(runs: list[dict], cases: list[dict]) -> dict:
+    """The model's results, from live runs and from the scored test cases.
+
+    The two are kept apart. In a live run the finding is always the same one
+    door. The test cases are different findings with known right answers,
+    sent to the model without opening anything. Only the newest batch of
+    cases is reported.
+    """
+    result = {"live": model_tally(runs), "cases": None}
+    if cases:
+        newest = max(str(row.get("batch", "")) for row in cases)
+        batch = [row for row in cases if str(row.get("batch", "")) == newest]
+        result["cases"] = {"batch": newest, "model": batch[0].get("ai_model"), **model_tally(batch)}
+    return result
+
+
+def list_price(score: dict, prices: dict | None) -> dict | None:
+    """What the model's tokens cost at list price. Calculated, not billed."""
+    if not prices:
+        return None
+    tokens_in = score["live"]["input_tokens"]
+    tokens_out = score["live"]["output_tokens"]
+    if score.get("cases"):
+        tokens_in += score["cases"]["input_tokens"]
+        tokens_out += score["cases"]["output_tokens"]
+    return {
+        "label": "list price, calculated",
+        "as_of": prices.get("as_of", ""),
+        "input_per_million_usd": prices["input_per_million"],
+        "output_per_million_usd": prices["output_per_million"],
+        "usd": round(
+            tokens_in * prices["input_per_million"] / 1_000_000
+            + tokens_out * prices["output_per_million"] / 1_000_000,
+            6,
+        ),
+    }
+
+
 def tally(rows: list[dict]) -> dict:
     return {arm: arm_tally([row for row in rows if row.get("arm") == arm]) for arm in rules.ARMS}
 
@@ -167,6 +241,7 @@ def summarize(rows: list[dict], generated_at: str, now_ms: int | None = None) ->
     runs = [row for row in rows if str(row.get("pk", "")).startswith("RUN#")]
     public = [row for row in runs if row.get("source") not in rules.UNSCORED_SOURCES]
     trial = [row for row in runs if row.get("source") == "trial"]
+    cases = [row for row in rows if str(row.get("pk", "")).startswith("CASE#")]
 
     finished = [
         row
@@ -190,6 +265,7 @@ def summarize(rows: list[dict], generated_at: str, now_ms: int | None = None) ->
         "notes": note_score(public, now_ms),
         "confidence": confidence_score(public, now_ms),
         "speed": speed_score(public, now_ms),
+        "ai": model_score(public, cases),
         "last_scheduled_run_at": last_scheduled["opened_at"] if last_scheduled else None,
         "recent": [
             {

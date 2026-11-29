@@ -218,3 +218,89 @@ def test_rehearsal_runs_are_counted_by_source_and_shown_nowhere_else():
     assert result["notes"]["decisions"] == 0
     assert result["confidence"]["certain"]["calls"] == 0
     assert result["recent"] == []
+
+
+# ---- the model's score --------------------------------------------------------
+
+
+def named(n, door, stated=95, status="answered", **more):
+    fields = {"ai_status": status, "ai_input_tokens": 150, "ai_output_tokens": 60}
+    if status == "answered":
+        fields.update({"ai_door": door, "ai_fix_correct": door == 22, "ai_stated_confidence": stated})
+    return run(n, "human", **fields, **more)
+
+
+def test_the_model_is_scored_on_live_runs():
+    rows = [
+        named(1, 22),
+        named(2, 22),
+        named(3, 80),
+        named(4, 22, stated=60),
+        named(5, None, status="error"),
+        named(6, None, status="off"),
+        run(7, "auto"),
+    ]
+
+    live = summary.summarize(rows, "now")["ai"]["live"]
+
+    assert live["calls"] == 5 and live["answers"] == 4
+    assert live["named_the_right_door"] == 3 and live["no_usable_answer"] == 1
+    assert live["by_stated_confidence"] == [
+        {"stated": 95, "answers": 3, "right": 2},
+        {"stated": 60, "answers": 1, "right": 1},
+    ]
+    assert live["input_tokens"] == 750 and live["output_tokens"] == 300
+
+
+def test_rehearsal_and_trial_runs_stay_out_of_the_models_score():
+    rows = [named(1, 22, source="rehearsal"), named(2, 22, source="trial")]
+
+    assert summary.summarize(rows, "now")["ai"]["live"]["calls"] == 0
+
+
+def case(batch, n, right, **more):
+    return {
+        "pk": f"CASE#{batch}#{n:02d}",
+        "batch": batch,
+        "ai_model": "some-model",
+        "ai_status": "answered",
+        "ai_fix_correct": right,
+        "ai_stated_confidence": 95,
+        "ai_input_tokens": 200,
+        "ai_output_tokens": 50,
+        **more,
+    }
+
+
+def test_scored_cases_are_reported_apart_from_live_runs_and_only_the_newest_batch():
+    rows = [
+        case("2026-11-29T10", 1, False),
+        case("2026-11-29T20", 1, True),
+        case("2026-11-29T20", 2, False),
+        named(1, 22),
+    ]
+
+    result = summary.summarize(rows, "now")
+
+    assert result["total_runs"] == 1
+    assert result["ai"]["live"]["calls"] == 1
+    cases = result["ai"]["cases"]
+    assert cases["batch"] == "2026-11-29T20" and cases["model"] == "some-model"
+    assert cases["answers"] == 2 and cases["named_the_right_door"] == 1
+
+
+def test_with_no_scored_cases_the_summary_says_none():
+    assert summary.summarize([], "now")["ai"]["cases"] is None
+
+
+def test_the_list_price_is_tokens_times_the_price_and_says_it_is_calculated():
+    score = summary.summarize([named(1, 22), case("b", 1, True)], "now")["ai"]
+
+    price = summary.list_price(score, {"input_per_million": 1.10, "output_per_million": 5.50, "as_of": "2026-11-01"})
+
+    assert price["label"] == "list price, calculated" and price["as_of"] == "2026-11-01"
+    assert price["usd"] == round(350 * 1.10 / 1e6 + 110 * 5.50 / 1e6, 6)
+
+
+def test_with_no_price_set_no_cost_is_claimed():
+    assert summary.list_price(summary.summarize([], "now")["ai"], None) is None

@@ -114,12 +114,17 @@
       : "Each bar will show the share of right calls at that level of confidence, once people have played.";
   }
 
-  function drawLastRun(lastAt, generatedAt, daily) {
+  function drawLastRun(lastAt, generatedAt, daily, aiEnabled) {
     // When the day's ceiling on public runs is reached, that is the line
     // that matters: it explains why the doors on the other screen stay shut.
     if (daily && daily.reached) {
       $("lastRun").textContent = "Today's limit of " + daily.public_run_limit +
         " runs has been reached. The automatic test still runs every hour.";
+      return;
+    }
+    if (daily && daily.ai_reached && aiEnabled) {
+      $("lastRun").textContent = "Today's limit of " + daily.ai_call_limit +
+        " AI calls has been reached. The door on each note now comes from a template.";
       return;
     }
     if (!lastAt) { $("lastRun").textContent = "The automatic test runs every hour."; return; }
@@ -134,7 +139,8 @@
     drawTypical("human", summary.tally.human.seconds_exposed);
     drawDots(summary.recent);
     drawConfidence(summary.notes, summary.confidence);
-    drawLastRun(summary.last_scheduled_run_at, summary.generated_at, summary.daily);
+    drawLastRun(summary.last_scheduled_run_at, summary.generated_at, summary.daily,
+      !!(summary.ai && summary.ai.enabled));
   }
 
   function clockTime(iso) {

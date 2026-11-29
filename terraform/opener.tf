@@ -19,7 +19,7 @@ resource "aws_iam_role" "opener" {
   assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
 }
 
-# Least privilege. Three statements, each naming exact resources. There is no
+# Least privilege. Four statements, each naming exact resources. There is no
 # wildcard resource and no managed policy attached.
 data "aws_iam_policy_document" "opener" {
   statement {
@@ -45,18 +45,29 @@ data "aws_iam_policy_document" "opener" {
   }
 
   # Put for new rows and the lock, Update to stamp times and to add to the
-  # day's count of public runs, Delete to release the lock. One table, no reads of other tables, no scans.
+  # day's counts, Delete to release the lock, Get to read back a run it
+  # prepared before opening it. One table, no scans.
   statement {
     sid    = "WriteRunsTable"
     effect = "Allow"
 
     actions = [
+      "dynamodb:GetItem",
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
       "dynamodb:DeleteItem",
     ]
 
     resources = [aws_dynamodb_table.runs.arn]
+  }
+
+  # Ask one model to name the door. This names the one inference profile
+  # and the models behind it. The opener cannot call any other model.
+  statement {
+    sid       = "CallTheOneModel"
+    effect    = "Allow"
+    actions   = ["bedrock:InvokeModel"]
+    resources = local.model_arns
   }
 }
 
@@ -78,8 +89,10 @@ resource "aws_lambda_function" "opener" {
   runtime       = local.lambda_runtime
   architectures = local.lambda_architectures
 
-  timeout     = 10
-  memory_size = 128
+  # Long enough to wait for the model once and still open the door. The
+  # model client gives up well inside this. See ai.py.
+  timeout     = 15
+  memory_size = 256
 
   environment {
     variables = {
@@ -94,6 +107,11 @@ resource "aws_lambda_function" "opener" {
       # of UTC the count starts again.
       DAILY_PUBLIC_RUN_LIMIT = tostring(var.daily_public_run_limit)
       DAY_RESET_UTC_HOUR     = tostring(var.day_reset_utc_hour)
+
+      # The model that names the door, its switch, and its daily ceiling.
+      AI_ENABLED          = tostring(var.ai_enabled)
+      AI_MODEL_ID         = var.ai_model_id
+      DAILY_AI_CALL_LIMIT = tostring(var.daily_ai_call_limit)
     }
   }
 
