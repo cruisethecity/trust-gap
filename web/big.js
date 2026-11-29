@@ -49,6 +49,15 @@
       : "";
   }
 
+  // The plot holds the newest runs, up to a limit set by the API. While
+  // every finished run fits, the heading says so. Once some are left out, it
+  // says how many are shown, so the heading never claims more than the plot.
+  function drawPlotTitle(shown, finished) {
+    $("plotTitle").textContent = shown < finished
+      ? "The newest " + shown + " runs"
+      : "Every run so far";
+  }
+
   function drawDots(recent) {
     var plot = $("plot");
     plot.textContent = "";
@@ -192,6 +201,7 @@
     drawTypical("auto", summary.tally.auto.seconds_exposed);
     drawTypical("human", summary.tally.human.seconds_exposed);
     drawDots(summary.recent);
+    drawPlotTitle(summary.recent.length, summary.tally.auto.fixed + summary.tally.human.fixed);
     drawConfidence(summary.notes, summary.confidence, summary.ai);
     drawLastRun(summary.last_scheduled_run_at, summary.generated_at, summary.daily,
       !!(summary.ai && summary.ai.enabled));

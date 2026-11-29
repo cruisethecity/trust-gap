@@ -21,8 +21,18 @@ var TG = (function () {
   // One request to the API. Resolves to {status, body}. A network failure
   // resolves to status 0, so callers handle "unreachable" like any other
   // answer and nothing is left hanging on an unhandled error.
+  //
+  // A request that gets no answer is given up on after 25 seconds, and that
+  // counts as unreachable too. Without this, a connection that stalls part
+  // way never answers at all, and the button that was waiting on it stays
+  // dead until the page is reloaded. 25 seconds is longer than the 20 the
+  // API itself allows, so a slow answer is never cut off by mistake.
+  var REQUEST_TIMEOUT_MS = 25000;
+
   function call(method, path, body) {
-    var options = { method: method, cache: "no-store" };
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, REQUEST_TIMEOUT_MS);
+    var options = { method: method, cache: "no-store", signal: controller.signal };
     if (body !== undefined) {
       options.headers = { "content-type": "application/json" };
       options.body = JSON.stringify(body);
@@ -33,7 +43,8 @@ var TG = (function () {
           return { status: response.status, body: json };
         });
       })
-      .catch(function () { return { status: 0, body: {} }; });
+      .catch(function () { return { status: 0, body: {} }; })
+      .then(function (answer) { clearTimeout(timer); return answer; });
   }
 
   // Seconds, one decimal, never negative.
