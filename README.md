@@ -116,8 +116,15 @@ says nothing about how long a person takes.
   their one job each.
 - One run per arm at a time, enforced by a lock.
 - A sweeper runs every minute and closes any rule open longer than 3 minutes.
-- Ceilings: 600 public runs a day, 300 calls to the model a day, 20 copies of
+- Ceilings: 600 public runs a day, 300 calls to the model a day, 10 copies of
   the API function at once, and a spending alarm at 5 US dollars a month.
+- The API gateway's own rate limits are averages, not walls, so nothing here
+  relies on them alone. Measured on 29 November 2026 with a steady stream of
+  requests for 15 seconds: a route limited to 5 a second let about 20 a second
+  through at first and fell to about 6 by the end, and a route limited to 1 a
+  second let 20 of 150 through, in two bursts of ten. What is relied on sits
+  behind the gateway: the lock, the daily ceilings and the ceiling on copies
+  of the API function.
 - Nothing about a visitor is stored or logged: no address, no browser string,
   no name.
 

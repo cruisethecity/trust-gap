@@ -97,9 +97,9 @@ variable "day_reset_utc_hour" {
 }
 
 variable "api_max_concurrency" {
-  description = "Most copies of the public API function that may run at the same moment."
+  description = "Most copies of the public API function that may run at the same moment. This is the hard ceiling on the public API. The gateway's own rate limits are averages and let short bursts through."
   type        = number
-  default     = 20
+  default     = 10
 }
 
 variable "ai_enabled" {
