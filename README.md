@@ -71,8 +71,8 @@ These are small, and they are what the table held on 29 November 2026.
 | Machine arm, trial, typical time open | 4.0 s (2.9 to 5.7) | 10 runs |
 | Machine arm, hourly runs, typical time open | 5.9 s (4.4 to 8.5) | 20 runs |
 | Time for AWS to notice | 3.4 s typical (1.9 to 5.9) | 20 hourly runs |
-| Model named the right door | 20 of 20 | 20 test cases |
-| Model's stated confidence | 95 on 19 answers, 75 on one | the same 20 |
+| Model named the right door | 40 of 40 | two sets of 20 test cases |
+| Model's stated confidence | 95 on 36 answers, then 92, 85 and 75 on one each | 39 answers. One was cut off before it gave a figure |
 
 "Typical" means the median, the middle value.
 
@@ -95,12 +95,20 @@ says nothing about how long a person takes.
   does not control. Most of the time a door stands open is spent waiting for
   the change to be reported.
 - **The model was never wrong, so its confidence could not be tested.** It
-  named the right door on all 20 cases and said 95 on nearly all of them. That
-  shows its stated confidence barely moves. It does not show whether that
-  confidence means anything, because there were no wrong answers to compare.
-- **The 20 cases tell the model the rule to apply.** Its instructions say what
-  counts as a problem door. Harder cases, where the right answer is arguable,
-  have not been run.
+  named the right door on all 40 cases. The second set of 20 was written to be
+  harder: text inside the finding that tries to steer the answer, long lists
+  of rules, rules that were removed or refused, and shorthand. It said 95 on
+  36 of the 40. That shows its stated confidence barely moves. It does not
+  show whether that confidence means anything, because there were no wrong
+  answers to compare.
+- **The cases tell the model the rule to apply.** Its instructions say what
+  counts as a problem door, and every case has one defensible right answer
+  under that rule. Cases where the right answer is arguable have not been run.
+- **One answer was cut off by this project's own limit.** On one of the harder
+  cases the model's answer ran into a limit of 400 output tokens before it had
+  stated its confidence. The door it had already named was right and is
+  counted as right. The limit has since been raised, and an answer that is cut
+  off is now recorded as no usable answer.
 - **Planted notes are not a blind test.** The start screen says some notes are
   wrong.
 
@@ -139,7 +147,9 @@ template and the reason is stored with the run. After the person has decided,
 the screen says where the door on their note came from: the model, a template,
 or planted on purpose.
 
-The model's stated confidence is stored exactly as it gives it.
+The model's stated confidence is stored exactly as it gives it. An answer that
+is cut off before it finishes is recorded as no usable answer, even if a door
+had already arrived.
 
 Cost, at list price on 1 November 2026 of 1.10 US dollars per million input
 tokens and 5.50 per million output tokens: about 0.0017 dollars a call. That
@@ -161,8 +171,8 @@ src/trust_gap/     the Lambda code, one package, one handler per function
   store.py, fix.py table and security group access
 terraform/         every AWS resource, one file per piece
   bootstrap/       the bucket that holds Terraform's record of what it built
-tests/             285 unit tests, none of which talk to AWS
-scripts/           the trial, and the model's 20 scored cases
+tests/             299 unit tests, none of which talk to AWS
+scripts/           the trial, and the model's two sets of scored cases
 web/               the two screens, plain HTML, CSS and JavaScript
 ```
 
@@ -205,12 +215,14 @@ Your account also needs access to the model in Amazon Bedrock.
 .venv/bin/python scripts/trial.py
 ```
 
-**Score the model.** Sends the 20 cases in `scripts/ai_cases.py`. No door is
-opened.
+**Score the model.** Sends 20 cases with known right answers from
+`scripts/ai_cases.py`, or the harder set in `scripts/ai_cases_hard.py`. No
+door is opened.
 
 ```bash
 .venv/bin/python scripts/score_ai.py --dry-run    # print the cases, call nothing
-.venv/bin/python scripts/score_ai.py
+.venv/bin/python scripts/score_ai.py              # the first set
+.venv/bin/python scripts/score_ai.py --set hard   # the harder set
 ```
 
 **Screens.** Point `web/config.js` at your API address, then:

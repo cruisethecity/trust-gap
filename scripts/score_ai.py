@@ -1,15 +1,17 @@
-"""Score the model on the 20 test cases in ai_cases.py.
+"""Score the model on a set of 20 test cases with known right answers.
 
 Usage
 -----
     .venv/bin/python scripts/score_ai.py --dry-run     # print the cases, call nothing
     .venv/bin/python scripts/score_ai.py               # ask the model, store the results
+    .venv/bin/python scripts/score_ai.py --set hard    # the harder second set
     .venv/bin/python scripts/score_ai.py --batch <name> --cases 13-20
                                                        # finish a batch that was cut short
 
 Each case is a made up finding with a known right answer. The finding is sent
 to the model through the same code the live system uses, with the same
-instructions. The door it names is compared with the right answer. No door is
+instructions. The script only waits longer for an answer than the live system
+does, since nobody is standing at a screen. The door it names is compared with the right answer. No door is
 opened for any of this, and nothing the model says is carried out.
 
 Each answer is stored as one row, CASE#<batch>#<case number>, so the summary
@@ -39,7 +41,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from ai_cases import CASES  # noqa: E402
+import ai_cases  # noqa: E402
+import ai_cases_hard  # noqa: E402
+
+# The sets of cases, by name. "first" is ai_cases.py, "hard" is ai_cases_hard.py.
+SETS = {"first": ai_cases.CASES, "hard": ai_cases_hard.CASES}
 
 DEFAULT_MODEL = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 
@@ -53,11 +59,13 @@ def main() -> int:
     parser.add_argument("--model", default=os.environ.get("AI_MODEL_ID", DEFAULT_MODEL))
     parser.add_argument("--table", default="trust-gap-runs")
     parser.add_argument("--region", default="us-east-1")
+    parser.add_argument("--set", dest="case_set", choices=sorted(SETS), default="first", help="which set of cases to send")
     parser.add_argument("--dry-run", action="store_true", help="print the cases and call nothing")
     parser.add_argument("--pause", type=float, default=7.0, help="seconds to wait between cases")
     parser.add_argument("--batch", help="add to this existing batch instead of starting a new one")
     parser.add_argument("--cases", help="only these case numbers, as first-last, for example 13-20")
     args = parser.parse_args()
+    CASES = SETS[args.case_set]
 
     if args.dry_run:
         for case in CASES:
@@ -65,6 +73,10 @@ def main() -> int:
         return 0
 
     os.environ["AI_MODEL_ID"] = args.model
+    # Same code and same instructions as the live system. The one difference
+    # is patience: the live system gives up after five seconds because a
+    # person is waiting, and here nobody is.
+    os.environ.setdefault("AI_READ_TIMEOUT_SECONDS", "30")
     os.environ.setdefault("AWS_DEFAULT_REGION", args.region)
 
     import boto3
@@ -74,7 +86,7 @@ def main() -> int:
     table = boto3.resource("dynamodb", region_name=args.region).Table(args.table)
     started = datetime.now(UTC)
     batch = args.batch or started.strftime("%Y-%m-%dT%H:%M:%SZ")
-    print(f"model {args.model}\nbatch {batch}\n")
+    print(f"model {args.model}\nset {args.case_set}\nbatch {batch}\n")
 
     chosen = CASES
     if args.cases:
@@ -91,6 +103,7 @@ def main() -> int:
             Item={
                 "pk": f"CASE#{batch}#{case['id']:02d}",
                 "batch": batch,
+                "case_set": args.case_set,
                 "case_id": case["id"],
                 "kind": case["kind"],
                 "finding": case["finding"],

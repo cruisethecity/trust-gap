@@ -166,6 +166,7 @@ def test_the_model_is_sent_only_the_fixed_finding(model):
         }
     ]
     assert [tool["toolSpec"]["name"] for tool in request["toolConfig"]["tools"]] == ["name_the_door"]
+    assert request["inferenceConfig"] == {"maxTokens": ai.MAX_OUTPUT_TOKENS}
 
 
 def test_a_failed_call_is_an_error_and_does_not_raise(model):
@@ -223,3 +224,67 @@ def test_a_failed_call_stores_the_reason_and_no_answer(monkeypatch):
         "ai_model": "some-model",
         "ai_error": "ReadTimeoutError",
     }
+
+
+# ---- an answer cut off by the output limit --------------------------------------
+
+
+def cut_off(given):
+    """A response that ran into the output limit part way through its answer."""
+    cut = response(given)
+    cut["stopReason"] = "max_tokens"
+    return cut
+
+
+def test_an_answer_cut_off_by_the_output_limit_is_unusable_even_if_a_door_arrived():
+    answer = ai.read_answer(cut_off({"door": 6379, "note": "A door is open to everyone. I would close it."}))
+
+    assert answer["status"] == "unusable" and answer["reason"] == "cut_off"
+    assert "door" not in answer and "note" not in answer and "confidence" not in answer
+    assert answer["output_tokens"] == 60
+
+
+def test_a_whole_answer_that_was_cut_off_is_still_unusable():
+    assert ai.read_answer(cut_off(GOOD))["status"] == "unusable"
+
+
+def test_an_answer_that_finished_normally_is_read_as_before():
+    whole = response(GOOD)
+    whole["stopReason"] = "tool_use"
+
+    assert ai.read_answer(whole)["status"] == "answered"
+
+
+def test_a_cut_off_answer_stores_the_reason_and_no_door(monkeypatch):
+    monkeypatch.setenv("AI_MODEL_ID", "some-model")
+
+    fields = ai.run_fields(ai.read_answer(cut_off(GOOD)))
+
+    assert fields["ai_status"] == "unusable" and fields["ai_error"] == "cut_off"
+    assert "ai_door" not in fields and "ai_fix_correct" not in fields
+    assert "ai_stated_confidence" not in fields
+
+
+# ---- how long to wait for the model ---------------------------------------------
+
+
+def test_the_wait_is_five_seconds_unless_a_script_asks_for_more(monkeypatch):
+    monkeypatch.delenv("AI_READ_TIMEOUT_SECONDS", raising=False)
+    assert ai.read_timeout_seconds() == 5
+
+    monkeypatch.setenv("AI_READ_TIMEOUT_SECONDS", "30")
+    assert ai.read_timeout_seconds() == 30
+
+
+@pytest.mark.parametrize("value", ["", "soon", "0", "-3", "nan"])
+def test_an_unusable_wait_setting_falls_back_to_five_seconds(monkeypatch, value):
+    monkeypatch.setenv("AI_READ_TIMEOUT_SECONDS", value)
+
+    assert ai.read_timeout_seconds() == 5
+
+
+@pytest.mark.parametrize("value", ["100000", "inf"])
+def test_the_wait_has_a_ceiling(monkeypatch, value):
+    monkeypatch.setenv("AI_READ_TIMEOUT_SECONDS", value)
+
+    assert ai.read_timeout_seconds() == 120

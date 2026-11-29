@@ -105,13 +105,28 @@
   // Live notes are used once there are any. Until then, the scored test
   // cases. The two are never mixed, and the note under the bars says which.
   // Nothing is drawn until the AI has really answered something.
-  var AI_ROWS = 2;
-
   function aiSource(ai) {
     if (!ai) { return null; }
     if (ai.live && ai.live.answers) { return { tally: ai.live, words: "live notes" }; }
     if (ai.cases && ai.cases.answers) { return { tally: ai.cases, words: "test cases" }; }
     return null;
+  }
+
+  // Two bars at most. The first is the figure the AI gave most often. The
+  // second is every other figure it gave, added together, so that no one
+  // figure is picked out over another when several are tied.
+  function aiRows(groups) {
+    if (!groups.length) { return []; }
+    var rows = [["The AI, " + groups[0].stated + " percent sure", groups[0].right, groups[0].answers]];
+    var rest = groups.slice(1);
+    if (rest.length === 1) {
+      rows.push(["The AI, " + rest[0].stated + " percent sure", rest[0].right, rest[0].answers]);
+    } else if (rest.length > 1) {
+      var right = 0, answers = 0;
+      rest.forEach(function (group) { right += group.right; answers += group.answers; });
+      rows.push(["The AI, any other figure", right, answers]);
+    }
+    return rows;
   }
 
   function drawConfidence(notes, confidence, ai) {
@@ -133,12 +148,16 @@
     var aiNote = "";
     if (source) {
       var groups = source.tally.by_stated_confidence;
-      groups.slice(0, AI_ROWS).forEach(function (group) {
-        box.appendChild(levelRow("The AI, " + group.stated + " percent sure",
-          group.right, group.answers, "#2997ff"));
+      var gaveFigure = 0;
+      groups.forEach(function (group) { gaveFigure += group.answers; });
+      aiRows(groups).forEach(function (row) {
+        box.appendChild(levelRow(row[0], row[1], row[2], "#2997ff"));
       });
+      // The bars only hold answers that came with a figure. If some did not,
+      // say how many did, so the bars and the total can be squared.
       aiNote = " Blue: the AI named the right door on " + source.tally.named_the_right_door +
-        " of " + source.tally.answers + " " + source.words + ".";
+        " of " + source.tally.answers + " " + source.words +
+        (gaveFigure < source.tally.answers ? ", and said how sure it was on " + gaveFigure : "") + ".";
     }
 
     var peopleNote = answered

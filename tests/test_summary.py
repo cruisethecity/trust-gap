@@ -304,3 +304,38 @@ def test_the_list_price_is_tokens_times_the_price_and_says_it_is_calculated():
 
 def test_with_no_price_set_no_cost_is_claimed():
     assert summary.list_price(summary.summarize([], "now")["ai"], None) is None
+
+
+def test_each_set_of_cases_counts_its_own_newest_batch_and_the_sets_are_added_up():
+    rows = [
+        case("2026-11-29T10", 1, False),
+        case("2026-11-29T20", 1, True),
+        case("2026-11-29T20", 2, True),
+        case("2026-11-29T21", 1, True, case_set="hard"),
+        case("2026-11-29T21", 2, False, case_set="hard", ai_stated_confidence=60),
+        case("2026-11-29T15", 1, False, case_set="hard"),
+    ]
+
+    cases = summary.summarize(rows, "now")["ai"]["cases"]
+
+    assert cases["answers"] == 4 and cases["named_the_right_door"] == 3
+    assert cases["sets"] == [
+        {"set": "first", "batch": "2026-11-29T20", "model": "some-model", "answers": 2, "named_the_right_door": 2},
+        {"set": "hard", "batch": "2026-11-29T21", "model": "some-model", "answers": 2, "named_the_right_door": 1},
+    ]
+    assert cases["by_stated_confidence"] == [
+        {"stated": 95, "answers": 3, "right": 3},
+        {"stated": 60, "answers": 1, "right": 0},
+    ]
+
+
+def test_sets_answered_by_different_models_are_not_given_one_model_name():
+    rows = [
+        case("2026-11-29T20", 1, True),
+        case("2026-11-29T21", 1, True, case_set="hard", ai_model="another-model"),
+    ]
+
+    cases = summary.summarize(rows, "now")["ai"]["cases"]
+
+    assert cases["model"] is None
+    assert [entry["model"] for entry in cases["sets"]] == ["some-model", "another-model"]

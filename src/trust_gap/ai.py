@@ -50,9 +50,18 @@ CALL_COUNT = "ai_calls"
 MAX_NOTE_CHARS = 400
 
 # How long to wait for the model before giving up and using the template.
-# The person is waiting at the screen for this.
+# The person is waiting at the screen for this. A script with nobody waiting
+# can ask for more patience through AI_READ_TIMEOUT_SECONDS.
 CONNECT_TIMEOUT_SECONDS = 2
 READ_TIMEOUT_SECONDS = 5
+LONGEST_READ_TIMEOUT_SECONDS = 120
+
+# The most the model may write in one answer. On a hard finding it reasons in
+# a few sentences before it fills in the form. A limit of 400 cut one such
+# answer off before the model had stated its confidence, so the limit is now
+# well above anything seen. An answer that still runs into it is treated as
+# unusable. See read_answer.
+MAX_OUTPUT_TOKENS = 1000
 
 TOOL_NAME = "name_the_door"
 
@@ -117,7 +126,7 @@ def client():
             "bedrock-runtime",
             config=Config(
                 connect_timeout=CONNECT_TIMEOUT_SECONDS,
-                read_timeout=READ_TIMEOUT_SECONDS,
+                read_timeout=read_timeout_seconds(),
                 retries={"total_max_attempts": 1},
             ),
         )
@@ -128,6 +137,23 @@ def reset_clients() -> None:
     """Drop the cached client. Used by the tests."""
     global _CLIENT
     _CLIENT = None
+
+
+def read_timeout_seconds() -> float:
+    """How long to wait for the model's answer.
+
+    Five seconds unless AI_READ_TIMEOUT_SECONDS asks for something else. The
+    live system never sets it. The scoring script does, because nobody is
+    standing at a screen while it runs. Anything unusable falls back to the
+    five seconds.
+    """
+    try:
+        asked = float(os.environ.get("AI_READ_TIMEOUT_SECONDS", ""))
+    except ValueError:
+        return READ_TIMEOUT_SECONDS
+    if not asked > 0:
+        return READ_TIMEOUT_SECONDS
+    return min(asked, LONGEST_READ_TIMEOUT_SECONDS)
 
 
 def enabled() -> bool:
@@ -154,10 +180,10 @@ def is_door(value: Any) -> bool:
 def read_answer(response: dict) -> dict:
     """Pull the model's answer out of a Converse response.
 
-    The answer counts only if the model called the tool, the door is a port
-    number or null, and the note is a short piece of text. Anything else is
-    "unusable". The stated confidence is passed through exactly as given and
-    is never rounded, clamped or filled in.
+    The answer counts only if the model finished it, called the tool, the
+    door is a port number or null, and the note is a short piece of text.
+    Anything else is "unusable". The stated confidence is passed through
+    exactly as given and is never rounded, clamped or filled in.
     """
     usage = response.get("usage") or {}
     result: dict = {
@@ -168,6 +194,14 @@ def read_answer(response: dict) -> dict:
     latency = (response.get("metrics") or {}).get("latencyMs")
     if latency is not None:
         result["latency_ms"] = int(latency)
+
+    # An answer that ran into the output limit is cut off part way. Whatever
+    # arrived may be missing its end, and a door number cut short would read
+    # as a different door. So it is recorded as unusable, never as an answer,
+    # even when a door and a note did arrive.
+    if response.get("stopReason") == "max_tokens":
+        result["reason"] = "cut_off"
+        return result
 
     blocks = ((response.get("output") or {}).get("message") or {}).get("content") or []
     given = next(
@@ -207,7 +241,7 @@ def ask(finding: str) -> dict:
             system=[{"text": SYSTEM}],
             messages=[{"role": "user", "content": [{"text": f"Finding: {finding}"}]}],
             toolConfig={"tools": [TOOL]},
-            inferenceConfig={"maxTokens": 400},
+            inferenceConfig={"maxTokens": MAX_OUTPUT_TOKENS},
         )
     except (ClientError, BotoCoreError) as error:
         return {"status": ERROR, "reason": type(error).__name__}

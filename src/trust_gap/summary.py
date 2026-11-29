@@ -195,14 +195,47 @@ def model_score(runs: list[dict], cases: list[dict]) -> dict:
 
     The two are kept apart. In a live run the finding is always the same one
     door. The test cases are different findings with known right answers,
-    sent to the model without opening anything. Only the newest batch of
-    cases is reported.
+    sent to the model without opening anything.
+
+    There can be more than one set of cases. For each set only its newest
+    batch counts, so a set that is sent again replaces its own earlier
+    result and never adds to it. The newest batches of all sets are then
+    reported together, with the name of each set and how it did on its own.
     """
     result = {"live": model_tally(runs), "cases": None}
-    if cases:
-        newest = max(str(row.get("batch", "")) for row in cases)
-        batch = [row for row in cases if str(row.get("batch", "")) == newest]
-        result["cases"] = {"batch": newest, "model": batch[0].get("ai_model"), **model_tally(batch)}
+    if not cases:
+        return result
+
+    by_set: dict[str, list[dict]] = {}
+    for row in cases:
+        by_set.setdefault(str(row.get("case_set", "first")), []).append(row)
+
+    counted: list[dict] = []
+    sets = []
+    for name in sorted(by_set):
+        newest = max(str(row.get("batch", "")) for row in by_set[name])
+        batch = [row for row in by_set[name] if str(row.get("batch", "")) == newest]
+        counted.extend(batch)
+        tally = model_tally(batch)
+        sets.append(
+            {
+                "set": name,
+                "batch": newest,
+                "model": batch[0].get("ai_model"),
+                "answers": tally["answers"],
+                "named_the_right_door": tally["named_the_right_door"],
+            }
+        )
+
+    models = {entry["model"] for entry in sets}
+    result["cases"] = {
+        "batch": max(entry["batch"] for entry in sets),
+        # One name here only when every set was answered by the same model.
+        # Each set always carries its own.
+        "model": models.pop() if len(models) == 1 else None,
+        "sets": sets,
+        **model_tally(counted),
+    }
     return result
 
 
