@@ -3,6 +3,7 @@
 Routes
 ------
     POST /runs                  start a run        {"arm": ..., "source": ...}
+    POST /pairs                 start one run on each arm, together {"source": ...}
     GET  /runs/{id}             read one run
     POST /runs/{id}/decision    answer a human run {"decision": ...}
     POST /runs/{id}/confidence  say how sure       {"confidence": ...}
@@ -35,6 +36,7 @@ import json
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from typing import Any
 
@@ -160,6 +162,60 @@ def start_run(event: dict) -> dict:
     return reply(502, {"error": "could_not_start"})
 
 
+def start_pair(event: dict) -> dict:
+    """Start one run on each arm at the same moment.
+
+    The screens open both doors on one press. Asking for them one after the
+    other made the person wait for two round trips. Here the two calls to the
+    opener go out side by side, so the wait is the slower of the two and not
+    their sum.
+
+    Nothing new is allowed by this route. Each call is the same call
+    POST /runs makes, with the arm taken from the fixed list and never from
+    the caller, and each arm's lock still decides whether its run may start.
+
+    The two arms are independent, so one can start while the other is busy.
+    The answer says what happened on each, and the caller decides what to
+    show. A run that started is never left out of the answer.
+    """
+    body = read_body(event)
+    if body is None:
+        return reply(400, {"error": "bad_request"})
+    source = body.get("source")
+    if source not in rules.PUBLIC_SOURCES:
+        return reply(400, {"error": "bad_request"})
+
+    def start(arm: str) -> dict:
+        try:
+            return call("OPENER_FUNCTION", {"arm": arm, "source": source})
+        except Exception:
+            # One arm failing must not hide a run that started on the other.
+            LOGGER.exception(json.dumps({"message": "pair start failed", "arm": arm}))
+            return {"status": "error"}
+
+    with ThreadPoolExecutor(max_workers=len(rules.ARMS)) as pool:
+        results = dict(zip(rules.ARMS, pool.map(start, rules.ARMS)))
+
+    runs = {}
+    for arm, result in results.items():
+        if result.get("status") == "open":
+            runs[arm] = {
+                "run_id": result["run_id"],
+                "status": "open",
+                "opened_at": result.get("opened_at"),
+            }
+        elif result.get("status") == "busy":
+            runs[arm] = {"error": "busy"}
+        else:
+            runs[arm] = {"error": "could_not_start"}
+
+    if any("run_id" in run for run in runs.values()):
+        return reply(201, {"runs": runs})
+    if all(run["error"] == "busy" for run in runs.values()):
+        return reply(409, {"error": "busy", "runs": runs})
+    return reply(502, {"error": "could_not_start", "runs": runs})
+
+
 def read_run(event: dict) -> dict:
     run_id = (event.get("pathParameters") or {}).get("id")
     if not rules.is_run_id(run_id):
@@ -258,6 +314,7 @@ def read_summary(event: dict) -> dict:
 
 ROUTES = {
     "POST /runs": start_run,
+    "POST /pairs": start_pair,
     "GET /runs/{id}": read_run,
     "POST /runs/{id}/decision": decide,
     "POST /runs/{id}/confidence": confide,

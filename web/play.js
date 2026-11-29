@@ -175,7 +175,9 @@
     Promise.all(reads).then(function (runs) {
       // A reset may have happened while the requests were out.
       if (state.machineId !== machineId || state.yoursId !== yoursId) { return; }
-      setStatus(runs[0] === null || runs[1] === null ? "Cannot reach the cloud. Trying again." : "");
+      var lost = (machineId && runs[0] === null) || runs[1] === null;
+      setStatus(lost ? "Cannot reach the cloud. Trying again."
+        : (state.machineMissed ? "The machine's door was busy with another test. Only yours opened." : ""));
       if (runs[0]) { state.machine = runs[0]; }
       if (runs[1]) { state.yours = runs[1]; onYours(runs[1]); }
     });
@@ -204,18 +206,24 @@
     $("btnOpen").textContent = "Opening both doors";
     startMessage("");
 
-    // The machine's door first. If the cloud is busy or unreachable we stop
-    // here, before a human run exists, so no door is left waiting on nobody.
-    TG.call("POST", "/runs", { arm: "auto", source: TG.config.source }).then(function (auto) {
-      if (auto.status !== 201) { return failStart(auto.status); }
-      return TG.call("POST", "/runs", { arm: "human", source: TG.config.source }).then(function (human) {
-        if (human.status !== 201) { return failStart(human.status); }
-        state.machineId = auto.body.run_id;
-        state.yoursId = human.body.run_id;
-        state.busy = false;
-        show("vWait");
-        poll();
-      });
+    // One request starts a run on each arm side by side. The two arms are
+    // independent, so the answer says what happened on each.
+    TG.call("POST", "/pairs", { source: TG.config.source }).then(function (answer) {
+      var runs = (answer.body && answer.body.runs) || {};
+      var auto = runs.auto || {}, human = runs.human || {};
+      if (answer.status !== 201) { return failStart(answer.status); }
+
+      // Only the machine's run started. It closes itself with nobody
+      // watching, so there is nothing to play. Say so and let them retry.
+      if (!human.run_id) { return failStart(409); }
+
+      // Your run started. Play it, with or without the machine's.
+      state.machineId = auto.run_id || null;
+      state.yoursId = human.run_id;
+      state.machineMissed = !auto.run_id;
+      state.busy = false;
+      show("vWait");
+      poll();
     });
   }
 

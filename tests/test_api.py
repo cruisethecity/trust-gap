@@ -8,7 +8,7 @@ import pytest
 
 from trust_gap import api
 
-from conftest import RUN_A
+from conftest import RUN_A, RUN_B
 
 
 @pytest.fixture
@@ -73,6 +73,93 @@ def test_a_busy_arm_is_a_conflict(calls):
     calls.answers["OPENER_FUNCTION"] = {"status": "busy", "arm": "auto"}
 
     assert api.handler(request("POST /runs", {"arm": "auto", "source": "site"}))["statusCode"] == 409
+
+
+# ---- starting both arms with one request ------------------------------------
+
+
+def pair_answers(calls, monkeypatch, by_arm):
+    """Make the opener answer differently for each arm."""
+
+    def call(function_env, payload):
+        calls.calls.append((function_env, payload))
+        answer = by_arm[payload["arm"]]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(api, "call", call)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [None, "", "not json", "[]", {}, {"source": "trial"}, {"source": "schedule"}, {"source": "expo", "pad": "x" * 300}],
+)
+def test_a_bad_pair_request_never_reaches_the_opener(calls, body):
+    assert api.handler(request("POST /pairs", body))["statusCode"] == 400
+    assert calls.calls == []
+
+
+def test_a_pair_starts_one_run_on_each_arm_and_passes_on_nothing_else(calls, monkeypatch):
+    pair_answers(
+        calls,
+        monkeypatch,
+        {"auto": {"status": "open", "run_id": RUN_A}, "human": {"status": "open", "run_id": RUN_B}},
+    )
+
+    response = api.handler(request("POST /pairs", {"source": "expo", "arm": "human", "port": 3389}))
+
+    assert response["statusCode"] == 201
+    assert sorted(calls.calls, key=lambda made: made[1]["arm"]) == [
+        ("OPENER_FUNCTION", {"arm": "auto", "source": "expo"}),
+        ("OPENER_FUNCTION", {"arm": "human", "source": "expo"}),
+    ]
+    runs = json.loads(response["body"])["runs"]
+    assert runs["auto"]["run_id"] == RUN_A
+    assert runs["human"]["run_id"] == RUN_B
+
+
+def test_a_pair_with_one_arm_busy_still_reports_the_run_that_started(calls, monkeypatch):
+    pair_answers(
+        calls,
+        monkeypatch,
+        {"auto": {"status": "busy", "arm": "auto"}, "human": {"status": "open", "run_id": RUN_B}},
+    )
+
+    response = api.handler(request("POST /pairs", {"source": "expo"}))
+
+    assert response["statusCode"] == 201
+    runs = json.loads(response["body"])["runs"]
+    assert runs["auto"] == {"error": "busy"}
+    assert runs["human"]["run_id"] == RUN_B
+
+
+def test_a_pair_with_both_arms_busy_is_a_conflict(calls, monkeypatch):
+    busy = {"status": "busy"}
+    pair_answers(calls, monkeypatch, {"auto": busy, "human": busy})
+
+    assert api.handler(request("POST /pairs", {"source": "site"}))["statusCode"] == 409
+
+
+def test_a_crash_on_one_arm_does_not_hide_the_run_on_the_other(calls, monkeypatch):
+    pair_answers(
+        calls,
+        monkeypatch,
+        {"auto": RuntimeError("boom"), "human": {"status": "open", "run_id": RUN_B}},
+    )
+
+    response = api.handler(request("POST /pairs", {"source": "expo"}))
+
+    assert response["statusCode"] == 201
+    runs = json.loads(response["body"])["runs"]
+    assert runs["auto"] == {"error": "could_not_start"}
+    assert runs["human"]["run_id"] == RUN_B
+
+
+def test_a_pair_where_nothing_started_and_not_both_busy_is_an_error(calls, monkeypatch):
+    pair_answers(calls, monkeypatch, {"auto": {"status": "error"}, "human": {"status": "busy"}})
+
+    assert api.handler(request("POST /pairs", {"source": "expo"}))["statusCode"] == 502
 
 
 @pytest.mark.parametrize("run_id", [None, "", "../etc/passwd", "A" * 32, "a" * 31])
