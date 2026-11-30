@@ -1,2 +1,8 @@
 # Copy to terraform.tfvars and fill in. terraform.tfvars is ignored by git.
 budget_email = "you@example.com"
+
+# Three things are off unless they are set here. See "Run it yourself" in the
+# README for what each one does.
+# ai_enabled        = true
+# situation_sources = ["expo", "rehearsal"]
+# penalty_sources   = ["expo", "rehearsal"]
