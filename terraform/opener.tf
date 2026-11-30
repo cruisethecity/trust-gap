@@ -124,6 +124,12 @@ resource "aws_lambda_function" "opener" {
       # Public sources whose runs are set in a situation. Empty means none,
       # and then every run opens the default door.
       SITUATION_SOURCES = join(",", var.situation_sources)
+
+      # Public sources where a wrong call leaves the door open, and for how
+      # long. Empty means nowhere. The opener only writes this on the run.
+      # The decision function is what acts on it.
+      PENALTY_SOURCES            = join(",", var.penalty_sources)
+      WRONG_CALL_PENALTY_SECONDS = tostring(var.wrong_call_penalty_seconds)
     }
   }
 

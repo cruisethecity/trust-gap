@@ -124,6 +124,28 @@ variable "situation_sources" {
   }
 }
 
+variable "penalty_sources" {
+  description = "Public sources where a wrong call costs real time. On a run from one of these, signing a wrong note or sending back a right one leaves the door open for wrong_call_penalty_seconds before it is closed. Empty means a decision always closes the door at once."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for name in var.penalty_sources : contains(["site", "expo", "rehearsal"], name)])
+    error_message = "Only the public sources can carry a penalty: site, expo or rehearsal."
+  }
+}
+
+variable "wrong_call_penalty_seconds" {
+  description = "How long a wrong call leaves the door open, on runs from the sources in penalty_sources. The door is really open on AWS for this long."
+  type        = number
+  default     = 15
+
+  validation {
+    condition     = var.wrong_call_penalty_seconds >= 1 && var.wrong_call_penalty_seconds <= 60 && floor(var.wrong_call_penalty_seconds) == var.wrong_call_penalty_seconds
+    error_message = "The penalty is a whole number of seconds from 1 to 60."
+  }
+}
+
 variable "ai_enabled" {
   description = "Whether a model is asked to name the door on public human arm runs. Off by default. When off, the note comes from the template and the screen says so."
   type        = bool

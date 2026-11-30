@@ -27,6 +27,13 @@ situation picked here at random, when the caller named none. The answer to a
 prepare says which one, so the caller can start the machine's run in the same
 situation and both arms open the same door.
 
+What a wrong call will cost
+---------------------------
+A person's run from a source listed in PENALTY_SOURCES is marked with
+penalty_ms: how long a wrong call will leave its door open. The opener only
+writes it down, so that the terms a run started under are the terms it is
+decided under. The decision function is what acts on it. See decision.py.
+
 Two halves
 ----------
 Starting a run has a slow half and a fast half.
@@ -213,6 +220,18 @@ def _settle(run_id: str, arm: str, source: str, situation: dict | None = None) -
     placed = {"door": door}
     if situation:
         placed["situation_id"] = situation["id"]
+
+    # Whether a wrong call on this run will leave its door open for real, and
+    # for how long. Settled now and stored with the run, so the terms a run
+    # started under are the terms it is decided under.
+    if arm == "human":
+        penalty = rules.penalty_ms(
+            source,
+            os.environ.get("PENALTY_SOURCES"),
+            os.environ.get("WRONG_CALL_PENALTY_SECONDS"),
+        )
+        if penalty:
+            placed["penalty_ms"] = penalty
 
     requested_at, requested_at_ms = store.now()
     store.table().put_item(

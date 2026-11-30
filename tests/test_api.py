@@ -653,3 +653,150 @@ def test_with_the_setting_unset_the_summary_says_no_source_plays_situations(call
     body = json.loads(api.handler(request("GET /summary"))["body"])
 
     assert body["situation_sources"] == []
+
+
+# ---- a run where a wrong call leaves the door open ---------------------------------
+
+
+def penalty_view(world, **fields):
+    """The person's run, carrying a penalty, as the public reads it."""
+    row = {
+        "penalty_ms": 15_000,
+        "shown_fix_is_correct": True,
+        "note_author": "template",
+        "shown_door": 22,
+        "opened_at_ms": world.now_ms - 20_000,
+        "decision": "approve",
+        "decided_at": "t",
+        "decided_at_ms": world.now_ms - 3_000,
+    }
+    row.update(fields)
+    # A field passed as None is one the row does not have yet.
+    note_run(world, **{key: value for key, value in row.items() if value is not None})
+    return read()
+
+
+def test_a_decision_on_a_penalty_run_is_answered_without_a_word_about_the_door(calls):
+    calls.answers["DECISION_FUNCTION"] = {"status": "decided", "decided_at": "t5"}
+
+    response = api.handler(request("POST /runs/{id}/decision", {"decision": "approve"}, run_id=RUN_A))
+
+    assert response["statusCode"] == 200
+    assert json.loads(response["body"]) == {
+        "run_id": RUN_A,
+        "status": "decided",
+        "decision": "approve",
+        "decided_at": "t5",
+    }
+
+
+def test_before_the_reveal_a_right_call_and_a_wrong_call_read_exactly_the_same(calls):
+    closed = penalty_view(calls, status="fixed", fixed_at="t", fixed_at_ms=calls.now_ms - 2_500, fixed_by="human")
+    held = penalty_view(calls, status="held", held_until_ms=calls.now_ms + 12_000, settle_at_ms=calls.now_ms + 12_000)
+
+    assert closed == held
+    assert closed["status"] == "decided"
+    for field in ("fixed_at", "fixed_at_ms", "fixed_by", "closed_at", "closed_at_ms", "closed_by", "reveal"):
+        assert field not in closed
+    assert "held" not in json.dumps(closed)
+
+
+def test_a_penalty_run_that_is_still_waiting_for_its_answer_reads_as_usual(calls):
+    run = penalty_view(calls, status="awaiting_approval", decision=None, decided_at=None, decided_at_ms=None)
+
+    assert run["status"] == "awaiting_approval"
+
+
+def test_after_the_reveal_a_right_call_says_so_and_shows_when_the_door_closed(calls):
+    run = penalty_view(
+        calls,
+        status="fixed",
+        fixed_at="t",
+        fixed_at_ms=calls.now_ms - 2_500,
+        fixed_by="human",
+        confidence="certain",
+    )
+
+    assert run["status"] == "fixed" and run["fixed_by"] == "human"
+    assert run["reveal"]["right_call"] is True
+    assert run["reveal"]["penalty_seconds"] == 15.0
+    assert "held_until_ms" not in run["reveal"]
+
+
+def test_after_the_reveal_a_wrong_call_shows_the_door_still_held_and_until_when(calls):
+    run = penalty_view(
+        calls,
+        shown_fix_is_correct=False,
+        status="held",
+        held_until_ms=calls.now_ms + 12_000,
+        confidence="certain",
+    )
+
+    assert run["status"] == "held"
+    assert "fixed_at_ms" not in run
+    assert run["reveal"]["right_call"] is False
+    assert run["reveal"]["held_until_ms"] == calls.now_ms + 12_000
+
+
+def test_once_the_backstop_has_closed_a_held_door_the_run_says_so(calls):
+    run = penalty_view(
+        calls,
+        shown_fix_is_correct=False,
+        status="fixed",
+        fixed_at="t",
+        fixed_at_ms=calls.now_ms - 100,
+        fixed_by="backstop",
+        closed_late=True,
+        held_until_ms=calls.now_ms - 200,
+        confidence="certain",
+    )
+
+    assert run["status"] == "fixed" and run["fixed_by"] == "backstop"
+    assert run["reveal"]["right_call"] is False
+    # The door is closed, so there is nothing left to count down to.
+    assert "held_until_ms" not in run["reveal"]
+
+
+def test_a_run_with_no_penalty_shows_its_door_closing_straight_after_the_decision(calls):
+    note_run(calls, status="fixed", decision="approve", decided_at_ms=calls.now_ms - 3_000, fixed_at_ms=calls.now_ms - 2_500)
+
+    run = read()
+
+    assert run["status"] == "fixed" and run["fixed_at_ms"] == calls.now_ms - 2_500
+    assert "reveal" not in run
+
+
+def test_the_confidence_answer_comes_back_with_the_clouds_time(calls):
+    calls.answers["DECISION_FUNCTION"] = {"status": "recorded"}
+    note_run(calls, status="held", decision="approve", decided_at_ms=calls.now_ms - 3_000, confidence="certain",
+             penalty_ms=15_000, held_until_ms=calls.now_ms + 12_000)
+
+    body = json.loads(api.handler(request("POST /runs/{id}/confidence", {"confidence": "certain"}, run_id=RUN_A))["body"])
+
+    assert body["server_time_ms"] == calls.now_ms
+    assert body["run"]["reveal"]["held_until_ms"] == calls.now_ms + 12_000
+
+
+def test_the_summary_says_where_a_wrong_call_costs_time_and_how_much(calls, monkeypatch):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    monkeypatch.setenv("PENALTY_SOURCES", "rehearsal,expo,schedule")
+    monkeypatch.setenv("WRONG_CALL_PENALTY_SECONDS", "15")
+
+    body = json.loads(api.handler(request("GET /summary"))["body"])
+
+    assert body["penalty"] == {"sources": ["expo", "rehearsal"], "seconds": 15.0}
+    assert body["wrong_calls"] == {"doors_held_open": 0, "extra_seconds": 0}
+
+
+@pytest.mark.parametrize("sources, seconds", [(None, "15"), ("", "15"), ("expo", None), ("expo", "0"), ("expo", "soon")])
+def test_with_no_usable_setting_the_summary_says_no_penalty_anywhere(calls, monkeypatch, sources, seconds):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    for name, value in (("PENALTY_SOURCES", sources), ("WRONG_CALL_PENALTY_SECONDS", seconds)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+    body = json.loads(api.handler(request("GET /summary"))["body"])
+
+    assert body["penalty"] == {"sources": [], "seconds": 0}

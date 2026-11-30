@@ -151,3 +151,66 @@ def test_only_32_lowercase_hex_characters_are_a_run_id(value):
 )
 def test_only_public_sources_can_be_paused(setting, paused):
     assert rules.paused_sources(setting) == paused
+
+
+# ---- where a wrong call costs real time, and how much -------------------------------
+
+
+@pytest.mark.parametrize(
+    "setting, listed",
+    [
+        (None, ()),
+        ("", ()),
+        ("expo", ("expo",)),
+        (" rehearsal , expo ", ("expo", "rehearsal")),
+        ("schedule,trial", ()),
+        ("EXPO", ()),
+        ("expo,,nonsense", ("expo",)),
+    ],
+)
+def test_only_public_sources_can_carry_a_penalty(setting, listed):
+    assert rules.penalty_sources(setting) == listed
+
+
+def test_a_listed_source_gets_the_penalty_in_milliseconds():
+    assert rules.penalty_ms("expo", "expo,rehearsal", "15") == 15_000
+    assert rules.penalty_ms("rehearsal", "expo,rehearsal", 7.5) == 7_500
+
+
+def test_a_source_that_is_not_listed_gets_no_penalty():
+    assert rules.penalty_ms("site", "expo,rehearsal", "15") == 0
+    assert rules.penalty_ms("schedule", "schedule,expo", "15") == 0
+
+
+@pytest.mark.parametrize("seconds", [None, "", "soon", "0", 0, -5, "-1", float("nan"), [15]])
+def test_a_missing_or_unusable_length_means_no_penalty(seconds):
+    assert rules.penalty_ms("expo", "expo", seconds) == 0
+
+
+def test_the_penalty_can_never_be_longer_than_the_longest_allowed():
+    assert rules.penalty_ms("expo", "expo", "3600") == rules.LONGEST_PENALTY_SECONDS * 1000
+    assert rules.penalty_ms("expo", "expo", float("inf")) == rules.LONGEST_PENALTY_SECONDS * 1000
+
+
+def test_the_longest_penalty_is_well_inside_the_sweepers_limit():
+    # The limit is set in Terraform and is never under 30 seconds there. The
+    # default is 180.
+    assert rules.LONGEST_PENALTY_SECONDS <= 60
+
+
+@pytest.mark.parametrize(
+    "note_is_right, decision, right",
+    [
+        (True, "approve", True),
+        (False, "reject", True),
+        (True, "reject", False),
+        (False, "approve", False),
+    ],
+)
+def test_a_right_call_is_signing_a_right_note_or_sending_back_a_wrong_one(note_is_right, decision, right):
+    assert rules.right_call({"shown_fix_is_correct": note_is_right, "decision": decision}) is right
+
+
+def test_held_is_not_an_ending():
+    # A held door is still open. The run ends when the door is closed.
+    assert rules.HELD not in rules.FINISHED

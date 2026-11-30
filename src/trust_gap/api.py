@@ -29,6 +29,11 @@ really opened is part of the answer, so for these runs it is held back with
 the rest, on the person's run and on the machine's run beside it. A run with
 no situation has nothing to hide there, and says its door from the start.
 
+On a run that carries a penalty, a right call closes the door at once and a
+wrong call leaves it open for a while. So between the decision and the
+reveal, whether the door is open is the answer too. For that stretch the run
+reads as "decided" and says nothing about its door. See summary.in_hiding.
+
 This function is deliberately weak. Its role has no EC2 permission at all, so
 nothing sent to it can change a security group directly. To start a run or
 record a decision it calls the opener or the decision function, each of which
@@ -282,7 +287,10 @@ def public_view(row: dict, now_ms: int | None = None) -> dict:
     now_ms is the current time. It is only used to tell whether a decision
     with no confidence answer is old enough to be revealed.
     """
-    run = {field: plain(row[field]) for field in RUN_FIELDS if field in row}
+    # What happened to the door after the decision is held back until the
+    # reveal on a run that carries a penalty.
+    shown = summary.veiled(row) if summary.in_hiding(row, now_ms) else row
+    run = {field: plain(shown[field]) for field in RUN_FIELDS if field in shown}
 
     situation = situations.get(row.get("situation_id"))
 
@@ -314,6 +322,15 @@ def public_view(row: dict, now_ms: int | None = None) -> dict:
             # would say the note is right.
             if "ai_status" in row:
                 run["reveal"]["ai"] = model_view(row)
+            # On a run that carries a penalty: whether the call was right,
+            # what a wrong one costs, and until when the door is being held
+            # open if it is.
+            if summary.carries_penalty(row) and row.get("decision") in rules.DECISIONS:
+                run["reveal"]["right_call"] = rules.right_call(row)
+                run["reveal"]["penalty_seconds"] = round(int(row["penalty_ms"]) / 1000, 1)
+                # Only while the door is really still being held open.
+                if row.get("status") == rules.HELD and "held_until_ms" in row:
+                    run["reveal"]["held_until_ms"] = int(row["held_until_ms"])
     return run
 
 
@@ -351,6 +368,19 @@ def decide(event: dict) -> dict:
                 "fixed_at": result.get("fixed_at"),
             },
         )
+    if status == "decided":
+        # A run that carries a penalty. Whether its door is closed is part of
+        # the answer, so the reply is the same for a right call and a wrong
+        # one and says nothing about the door.
+        return reply(
+            200,
+            {
+                "run_id": run_id,
+                "status": "decided",
+                "decision": decision,
+                "decided_at": result.get("decided_at"),
+            },
+        )
     if status == "not_waiting":
         return reply(409, {"error": "not_waiting"})
     return reply(502, {"error": "could_not_decide"})
@@ -369,7 +399,10 @@ def confide(event: dict) -> dict:
     status = result.get("status")
     if status == "recorded":
         row = store.get(store.run_key(run_id)) or {}
-        return reply(200, {"run": public_view(row)})
+        # The time is sent too, so a screen can count down a door that is
+        # being held open against the cloud's clock and not its own.
+        _, now_ms = store.now()
+        return reply(200, {"run": public_view(row, now_ms), "server_time_ms": now_ms})
     if status == "not_waiting":
         return reply(409, {"error": "not_waiting"})
     return reply(502, {"error": "could_not_record"})
@@ -398,12 +431,31 @@ def read_summary(event: dict) -> dict:
     # Which public sources have their runs set in a situation, so a screen
     # knows before the first press whether its doors will carry a number.
     body["situation_sources"] = list(situations.sources(os.environ.get("SITUATION_SOURCES")))
+    # Where a wrong call costs real time, and how much.
+    body["penalty"] = penalty_setting()
     # Whether a press right now would have the model name the door.
     body["ai"]["enabled"] = ai.enabled()
     body["ai"]["model"] = ai.model_id() if ai.enabled() else None
     body["ai"]["list_price"] = summary.list_price(body["ai"], model_prices())
     _SUMMARY = (time.monotonic(), body)
     return reply(200, body)
+
+
+def penalty_setting() -> dict:
+    """Which public sources a wrong call costs real time on, and how long.
+
+    Read from the same two settings the opener uses, through the same code,
+    so a screen is told exactly what a press would get. With no usable
+    setting it says nowhere and zero.
+    """
+    listed = os.environ.get("PENALTY_SOURCES")
+    seconds = os.environ.get("WRONG_CALL_PENALTY_SECONDS")
+    costs = {source: rules.penalty_ms(source, listed, seconds) for source in rules.penalty_sources(listed)}
+    sources = [source for source, cost in costs.items() if cost > 0]
+    return {
+        "sources": sources,
+        "seconds": round(max(costs.values()) / 1000, 1) if sources else 0,
+    }
 
 
 def daily_allowance() -> dict:

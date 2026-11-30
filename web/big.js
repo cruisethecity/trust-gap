@@ -77,6 +77,16 @@
       : "No finished runs yet.";
   }
 
+  // What wrong calls have cost in real seconds, once any have. A wrong call
+  // on the expo screen leaves the door open for a while, and that time is in
+  // the figures above. This line says how much of it there has been.
+  function drawWrongCalls(cost) {
+    if (!cost || !cost.doors_held_open) { return; }
+    $("plotNote").textContent += " Wrong calls have kept " +
+      TG.plural(cost.doors_held_open, "door", "doors") + " open " +
+      cost.extra_seconds.toFixed(0) + " more seconds in all.";
+  }
+
   function drawTicks() {
     var box = $("ticks");
     TICKS.forEach(function (seconds, index) {
@@ -201,6 +211,7 @@
     drawTypical("auto", summary.tally.auto.seconds_exposed);
     drawTypical("human", summary.tally.human.seconds_exposed);
     drawDots(summary.recent);
+    drawWrongCalls(summary.wrong_calls);
     drawPlotTitle(summary.recent.length, summary.tally.auto.fixed + summary.tally.human.fixed);
     drawConfidence(summary.notes, summary.confidence, summary.ai);
     drawLastRun(summary.last_scheduled_run_at, summary.generated_at, summary.daily,

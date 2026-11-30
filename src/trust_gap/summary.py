@@ -65,10 +65,9 @@ def arm_tally(rows: list[dict]) -> dict:
 FAST_DECISION_SECONDS = 5
 
 
-def right_call(row: dict) -> bool:
-    """A right call is signing a right note or sending back a wrong one."""
-    correct = bool(row.get("shown_fix_is_correct"))
-    return (row.get("decision") == "approve") == correct
+# What counts as a right call lives in rules.py, because the decision
+# function needs the same answer to know whether to hold a door open.
+right_call = rules.right_call
 
 
 # A decision with no confidence answer is counted after this long. By then
@@ -108,6 +107,54 @@ def is_revealed(row: dict, now_ms: int | None) -> bool:
         or row.get("status") == "timed_out"
         or is_settled(row, now_ms)
     )
+
+
+def carries_penalty(row: dict) -> bool:
+    """Say whether a wrong call on this run leaves its door open for real."""
+    return int(row.get("penalty_ms") or 0) > 0
+
+
+def in_hiding(row: dict, now_ms: int | None) -> bool:
+    """Say whether what happened to this run's door must not be shown yet.
+
+    On a run that carries a penalty, a right call closes the door at once and
+    a wrong call leaves it open. So from the decision until the reveal, the
+    state of the door is the answer. It is kept out of every figure and off
+    every screen for that stretch, the same for a right call as for a wrong
+    one.
+    """
+    return carries_penalty(row) and "decided_at" in row and not is_revealed(row, now_ms)
+
+
+# The fields that say what happened to a door after the decision.
+OUTCOME_FIELDS = ("fixed_at", "fixed_at_ms", "fixed_by", "closed_at", "closed_at_ms", "closed_by", "closed_late")
+
+
+def veiled(row: dict) -> dict:
+    """A copy of a run in hiding with the fate of its door taken out.
+
+    It reads as decided and nothing more, whichever way the call went.
+    """
+    copy = {key: value for key, value in row.items() if key not in OUTCOME_FIELDS}
+    copy["status"] = "decided"
+    return copy
+
+
+def wrong_call_cost(rows: list[dict]) -> dict:
+    """What wrong calls have cost so far, in real seconds a door stood open.
+
+    Counts runs whose door was left open after a wrong call and then closed
+    late, and adds up the time from the person's answer to the close. Both
+    come from stamped times.
+    """
+    late = [
+        row
+        for row in rows
+        if row.get("arm") == "human" and row.get("closed_late") and row.get("status") == "fixed"
+    ]
+    extra = [seconds_between(row, "decided_at", "fixed_at") for row in late]
+    extra = [value for value in extra if value is not None]
+    return {"doors_held_open": len(late), "extra_seconds": round(sum(extra), 1)}
 
 
 def decided(rows: list[dict], now_ms: int | None = None) -> list[dict]:
@@ -297,6 +344,9 @@ def summarize(rows: list[dict], generated_at: str, now_ms: int | None = None) ->
     are settled enough to count. See is_settled.
     """
     runs = [row for row in rows if str(row.get("pk", "")).startswith("RUN#")]
+    # A run whose door is still the answer to an open question is counted as
+    # a run and as nothing else. See in_hiding.
+    runs = [veiled(row) if in_hiding(row, now_ms) else row for row in runs]
     public = [row for row in runs if row.get("source") not in rules.UNSCORED_SOURCES]
     trial = [row for row in runs if row.get("source") == "trial"]
     cases = [row for row in rows if str(row.get("pk", "")).startswith("CASE#")]
@@ -323,6 +373,7 @@ def summarize(rows: list[dict], generated_at: str, now_ms: int | None = None) ->
         "notes": note_score(public, now_ms),
         "confidence": confidence_score(public, now_ms),
         "speed": speed_score(public, now_ms),
+        "wrong_calls": wrong_call_cost(public),
         "ai": model_score(public, cases, now_ms),
         "last_scheduled_run_at": last_scheduled["opened_at"] if last_scheduled else None,
         "recent": [
@@ -336,6 +387,8 @@ def summarize(rows: list[dict], generated_at: str, now_ms: int | None = None) ->
                     and row.get("shown_fix_is_correct") is False
                     and is_settled(row, now_ms)
                 ),
+                # The door was left open after a wrong call and closed late.
+                "held_open": bool(row.get("closed_late")),
             }
             for row in finished[:RECENT_LIMIT]
         ],

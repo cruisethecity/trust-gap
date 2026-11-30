@@ -400,3 +400,119 @@ def test_the_reveal_rule_is_one_rule():
     assert not summary.is_revealed(base, 100_000 + 120_000)
     assert not summary.is_revealed(base, None)
     assert not summary.is_revealed({"status": "awaiting_approval"}, 10**12)
+
+
+# ---- a run where a wrong call leaves the door open ---------------------------------
+
+NOW = 1_000_000
+
+
+def penalty_run(n, decision="approve", note_is_right=True, **more):
+    """A human run that carries a penalty and has just been decided."""
+    fields = {
+        "penalty_ms": 15_000,
+        "decision": decision,
+        "decided_at": "t",
+        "decided_at_ms": NOW - 3_000,
+        "shown_fix_is_correct": note_is_right,
+    }
+    fields.update(more)
+    return run(n, "human", **fields)
+
+
+def test_a_run_with_no_penalty_is_never_in_hiding():
+    row = run(1, "human", decision="approve", decided_at="t", decided_at_ms=NOW - 3_000)
+
+    assert not summary.in_hiding(row, NOW)
+
+
+def test_a_penalty_run_is_in_hiding_from_the_decision_until_the_reveal():
+    waiting = run(1, "human", status="awaiting_approval", fixed=None, penalty_ms=15_000)
+    decided = penalty_run(2)
+    answered = penalty_run(3, confidence="certain")
+    old = penalty_run(4, decided_at_ms=NOW - 120_001)
+    timed_out = penalty_run(5, status="timed_out")
+
+    assert not summary.in_hiding(waiting, NOW)
+    assert summary.in_hiding(decided, NOW)
+    assert not summary.in_hiding(answered, NOW)
+    assert not summary.in_hiding(old, NOW)
+    assert not summary.in_hiding(timed_out, NOW)
+
+
+def test_a_veiled_run_reads_the_same_whichever_way_the_call_went():
+    right = penalty_run(1, fixed_by="human")
+    wrong = penalty_run(1, status="held", fixed=None, held_until_ms=NOW + 12_000)
+
+    for row in (right, wrong):
+        hidden = summary.veiled(row)
+        assert hidden["status"] == "decided"
+        assert not any(field in hidden for field in summary.OUTCOME_FIELDS)
+    # The original rows are untouched.
+    assert right["status"] == "fixed" and wrong["status"] == "held"
+
+
+def test_until_the_reveal_a_right_call_and_a_wrong_call_give_the_same_figures():
+    right = [run(1, "auto"), penalty_run(2, fixed_by="human")]
+    wrong = [run(1, "auto"), penalty_run(2, status="held", fixed=None, held_until_ms=NOW + 12_000)]
+
+    told = [summary.summarize(rows, "now", NOW) for rows in (right, wrong)]
+
+    assert told[0] == told[1]
+    # The run is counted as a run, and as nothing else yet.
+    assert told[0]["tally"]["human"]["runs"] == 1
+    assert told[0]["tally"]["human"]["fixed"] == 0
+    assert [dot["arm"] for dot in told[0]["recent"]] == ["auto"]
+    assert told[0]["notes"]["decisions"] == 0
+
+
+def test_once_revealed_a_right_call_counts_with_its_real_time():
+    rows = [penalty_run(1, confidence="certain", fixed=6_000, fixed_by="human")]
+
+    result = summary.summarize(rows, "now", NOW)
+
+    assert result["tally"]["human"]["fixed"] == 1
+    assert result["tally"]["human"]["seconds_exposed"]["median"] == 6.0
+    assert result["wrong_calls"] == {"doors_held_open": 0, "extra_seconds": 0}
+    assert result["recent"][0]["held_open"] is False
+
+
+def test_once_closed_a_wrong_calls_door_counts_with_the_whole_time_it_stood_open():
+    rows = [
+        penalty_run(
+            1,
+            decision="approve",
+            note_is_right=False,
+            confidence="certain",
+            decided_at_ms=7_000,
+            fixed=22_100,
+            fixed_by="backstop",
+            closed_late=True,
+        )
+    ]
+
+    result = summary.summarize(rows, "now", NOW)
+
+    assert result["tally"]["human"]["seconds_exposed"]["median"] == 22.1
+    assert result["wrong_calls"] == {"doors_held_open": 1, "extra_seconds": 15.1}
+    assert result["recent"][0]["held_open"] is True
+    assert result["notes"]["signed_wrong_note"] == 1
+
+
+def test_a_door_still_being_held_open_is_not_timed_yet():
+    rows = [penalty_run(1, note_is_right=False, confidence="certain", status="held", fixed=None)]
+
+    result = summary.summarize(rows, "now", NOW)
+
+    assert result["tally"]["human"]["runs"] == 1 and result["tally"]["human"]["fixed"] == 0
+    assert result["wrong_calls"]["doors_held_open"] == 0
+    # The call itself already counts: the person has said how sure they were.
+    assert result["notes"]["signed_wrong_note"] == 1
+
+
+def test_what_wrong_calls_cost_leaves_out_practice_runs():
+    rows = [
+        penalty_run(1, source="rehearsal", confidence="certain", decided_at_ms=7_000, fixed=22_000, closed_late=True),
+    ]
+
+    assert summary.summarize(rows, "now", NOW)["wrong_calls"] == {"doors_held_open": 0, "extra_seconds": 0}

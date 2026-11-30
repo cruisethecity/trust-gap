@@ -55,6 +55,15 @@ CONFIDENCE_WINDOW_MS = 110_000
 # The only two answers a person can give on the human arm.
 DECISIONS = ("approve", "reject")
 
+# The status of a run whose person made a wrong call, while its door is being
+# left open as the cost of that call. It is not an ending: the door is still
+# open, and the run ends when the door is closed.
+HELD = "held"
+
+# The longest a wrong call may ever hold a door open, whatever a setting
+# says. It is well inside the sweeper's limit.
+LONGEST_PENALTY_SECONDS = 60
+
 # How sure a person can say they were, asked after they decide.
 CONFIDENCE_LEVELS = ("guessing", "fairly_sure", "certain")
 
@@ -94,6 +103,40 @@ def paused_sources(setting: str | None) -> tuple[str, ...]:
     """
     named = [name.strip() for name in (setting or "").split(",")]
     return tuple(name for name in PUBLIC_SOURCES if name in named)
+
+
+def penalty_sources(setting: str | None) -> tuple[str, ...]:
+    """Read the list of public sources where a wrong call costs real time.
+
+    Same shape as the other source lists: names separated by commas, public
+    sources only, anything else ignored. Empty means nowhere.
+    """
+    named = [name.strip() for name in (setting or "").split(",")]
+    return tuple(name for name in PUBLIC_SOURCES if name in named)
+
+
+def penalty_ms(source: str, sources_setting: str | None, seconds_setting: object) -> int:
+    """How long a wrong call on a run from this source leaves its door open.
+
+    In milliseconds. Zero means no penalty, and zero is the answer for a
+    source that is not listed and for a setting that is missing, broken or
+    not above zero. The result never exceeds LONGEST_PENALTY_SECONDS.
+    """
+    if source not in penalty_sources(sources_setting):
+        return 0
+    try:
+        seconds = float(seconds_setting)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+    if not seconds > 0:
+        return 0
+    return int(min(seconds, LONGEST_PENALTY_SECONDS) * 1000)
+
+
+def right_call(row: dict) -> bool:
+    """A right call is signing a right note or sending back a wrong one."""
+    correct = bool(row.get("shown_fix_is_correct"))
+    return (row.get("decision") == "approve") == correct
 
 
 def is_port(value: object) -> bool:

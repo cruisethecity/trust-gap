@@ -602,3 +602,59 @@ def test_a_trial_run_in_a_situation_gets_the_right_note(recorder, monkeypatch):
 
     row = recorder.items[0]
     assert row["note_author"] == "template" and row["shown_door"] == 23
+
+
+# ---- a run where a wrong call will cost real time -----------------------------------
+
+
+@pytest.fixture
+def penalty_on(monkeypatch):
+    monkeypatch.setenv("PENALTY_SOURCES", "expo,rehearsal")
+    monkeypatch.setenv("WRONG_CALL_PENALTY_SECONDS", "15")
+
+
+@pytest.mark.parametrize("source", ["expo", "rehearsal"])
+def test_a_persons_run_from_a_listed_source_carries_the_penalty(recorder, penalty_on, source):
+    opener.handler({"arm": "human", "source": source})
+
+    assert recorder.items[0]["penalty_ms"] == 15_000
+
+
+@pytest.mark.parametrize("source", ["site", "trial", "schedule"])
+def test_a_run_from_any_other_source_carries_none(recorder, penalty_on, source):
+    opener.handler({"arm": "human", "source": source})
+
+    assert "penalty_ms" not in recorder.items[0]
+
+
+def test_the_machines_run_never_carries_a_penalty(recorder, penalty_on):
+    opener.handler({"arm": "auto", "source": "expo"})
+
+    assert "penalty_ms" not in recorder.items[0]
+
+
+def test_with_the_settings_unset_no_run_carries_a_penalty(recorder, monkeypatch):
+    monkeypatch.delenv("PENALTY_SOURCES", raising=False)
+    monkeypatch.delenv("WRONG_CALL_PENALTY_SECONDS", raising=False)
+
+    for source in ("site", "expo", "rehearsal"):
+        opener.handler({"arm": "human", "source": source})
+
+    assert not any("penalty_ms" in row for row in recorder.items)
+
+
+@pytest.mark.parametrize("seconds", ["", "0", "soon", "-3"])
+def test_an_unusable_penalty_length_means_no_run_carries_one(recorder, monkeypatch, seconds):
+    monkeypatch.setenv("PENALTY_SOURCES", "expo")
+    monkeypatch.setenv("WRONG_CALL_PENALTY_SECONDS", seconds)
+
+    opener.handler({"arm": "human", "source": "expo"})
+
+    assert "penalty_ms" not in recorder.items[0]
+
+
+def test_the_penalty_is_settled_when_the_run_is_prepared_and_changes_nothing_about_the_door(recorder, penalty_on):
+    opener.handler({"arm": "human", "source": "expo", "situation": "shop-records"})
+
+    assert recorder.items[0]["penalty_ms"] == 15_000
+    assert recorder.rules[0][1][0]["FromPort"] == 5432
