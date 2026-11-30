@@ -24,9 +24,9 @@ def waiting(world, monkeypatch):
             or row["status"] != "awaiting_approval"
             or "decided_at" in row
         ):
-            return False
+            return None
         row.update({"decision": answer, "decided_at": at, "decided_at_ms": at_ms})
-        return True
+        return row
 
     monkeypatch.setattr(decision, "_record_decision", record)
     return world
@@ -199,8 +199,8 @@ def test_a_decision_does_not_write_over_a_run_the_time_limit_already_ended(waiti
     # being stamped.
     real_remove = decision.fix.remove_planted_rule
 
-    def remove_then_time_out(group_id):
-        done = real_remove(group_id)
+    def remove_then_time_out(group_id, ports=None):
+        done = real_remove(group_id, ports)
         waiting.run(RUN_A).update({"status": "timed_out", "closed_by": "sweeper"})
         return done
 
@@ -235,3 +235,47 @@ def test_the_real_write_carries_the_time_limit_and_the_status_check(world, monke
     assert sent["ExpressionAttributeNames"] == {"#status": "status"}
     assert sent["ExpressionAttributeValues"][":fixed"] == "fixed"
     assert sent["ExpressionAttributeValues"][":earliest"] == world.now_ms - rules.CONFIDENCE_WINDOW_MS
+
+
+# ---- which door is closed ---------------------------------------------------------
+
+
+def test_the_door_that_is_closed_is_the_one_the_run_opened(waiting):
+    waiting.run(RUN_A)["door"] = 5432
+    waiting.group_rules["sg-human"] = [planted(FromPort=5432, ToPort=5432)]
+
+    assert decision.handler({"run_id": RUN_A, "decision": "approve"})["status"] == "fixed"
+
+    assert waiting.removed_ports == [[5432]]
+    assert waiting.group_rules["sg-human"] == []
+
+
+def test_a_run_stored_without_a_door_closes_the_default_one(waiting):
+    decision.handler({"run_id": RUN_A, "decision": "reject"})
+
+    assert waiting.removed_ports == [[22]]
+
+
+def test_the_decision_is_written_once_and_the_row_is_read_back_in_the_same_call(world, monkeypatch):
+    """The stand in above imitates the write. This reads the real one."""
+    from decimal import Decimal
+
+    from trust_gap import store
+
+    sent = {}
+
+    class Recorder:
+        def update_item(self, **request):
+            sent.update(request)
+            return {"Attributes": {"run_id": RUN_A, "arm": "human", "door": Decimal("3389")}}
+
+    monkeypatch.setattr(store, "table", lambda: Recorder())
+
+    row = decision._record_decision(RUN_A, "approve", "t1", 1)
+
+    assert row["door"] == 3389
+    assert sent["ReturnValues"] == "ALL_NEW"
+    condition = sent["ConditionExpression"]
+    assert "arm = :arm" in condition
+    assert "#status = :waiting" in condition
+    assert "attribute_not_exists(decided_at)" in condition

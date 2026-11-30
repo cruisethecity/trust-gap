@@ -501,3 +501,155 @@ def test_with_nothing_paused_the_summary_says_none(calls, monkeypatch):
     monkeypatch.delenv("PAUSED_SOURCES", raising=False)
 
     assert json.loads(api.handler(request("GET /summary"))["body"])["paused_sources"] == []
+
+
+# ---- a run that opened one of the other doors --------------------------------------
+
+
+def test_the_reveal_names_the_door_the_run_really_opened(calls):
+    note_run(
+        calls,
+        status="fixed",
+        decision="approve",
+        decided_at_ms=9,
+        confidence="certain",
+        door=5432,
+        situation_id="shop-records",
+    )
+
+    assert read()["reveal"]["open_door"] == 5432
+
+
+def test_the_command_for_a_made_up_door_shows_the_range_on_its_card(calls):
+    # The note names door 22, which on this card is open to the office only.
+    note_run(calls, status="awaiting_approval", door=6379, situation_id="app-memory", shown_door=22)
+
+    assert read()["note"]["command"].endswith("--port 22 --cidr 10.0.0.0/8")
+
+
+def test_a_run_whose_situation_is_no_longer_in_the_list_can_still_be_read(calls):
+    note_run(calls, status="awaiting_approval", door=5432, situation_id="taken-out-later")
+
+    assert read()["note"]["command"].endswith("--port 443 --cidr 0.0.0.0/0")
+
+
+# ---- a pair in a situation ---------------------------------------------------------
+
+
+def test_the_machines_run_is_started_in_the_situation_the_persons_run_was_given(calls, monkeypatch):
+    pair_answers(calls, monkeypatch, prepare={**PREPARED, "situation": "shop-records"})
+
+    response = api.handler(request("POST /pairs", {"source": "expo", "situation": "lone-login"}))
+
+    assert response["statusCode"] == 201
+    started = [payload for _, payload in calls.calls if payload.get("action") == "start"]
+    assert started == [{"action": "start", "arm": "auto", "source": "expo", "situation": "shop-records"}]
+    # The answer to the press says nothing about the situation or the door.
+    assert "shop-records" not in response["body"] and "5432" not in response["body"]
+
+
+@pytest.mark.parametrize("named", [None, "", "no-such-place", 5432, ["shop-records"]])
+def test_a_situation_that_is_not_in_the_list_is_not_passed_on(calls, monkeypatch, named):
+    pair_answers(calls, monkeypatch, prepare={**PREPARED, "situation": named})
+
+    api.handler(request("POST /pairs", {"source": "expo"}))
+
+    started = [payload for _, payload in calls.calls if payload.get("action") == "start"]
+    assert started == [{"action": "start", "arm": "auto", "source": "expo"}]
+
+
+def test_a_caller_cannot_name_a_situation_on_a_single_start(calls):
+    api.handler(request("POST /runs", {"arm": "auto", "source": "expo", "situation": "shop-records"}))
+
+    assert calls.calls == [("OPENER_FUNCTION", {"arm": "auto", "source": "expo"})]
+
+
+# ---- what a reader is shown of a situation -----------------------------------------
+
+
+def situation_run(world, **fields):
+    note_run(world, door=5432, situation_id="shop-records", **fields)
+
+
+def test_a_run_in_a_situation_shows_its_card_while_the_person_decides(calls):
+    situation_run(calls, status="awaiting_approval")
+
+    run = read()
+
+    assert run["situation"] == {
+        "id": "shop-records",
+        "place": "A shop's computer in the cloud",
+        "doors": [
+            {"door": 443, "use": "The shop's website", "open_to": "everyone"},
+            {"door": 5432, "use": "The customer records", "open_to": "everyone"},
+        ],
+    }
+
+
+def test_in_a_situation_the_open_door_is_not_told_before_the_reveal(calls):
+    situation_run(calls, status="awaiting_approval")
+
+    run = read()
+
+    assert "door" not in run and "reveal" not in run
+    # Nothing in what is sent picks the problem door out from the other one.
+    assert "problem" not in json.dumps(run) and "decoy" not in json.dumps(run)
+
+
+def test_in_a_situation_the_open_door_is_still_held_back_after_the_decision(calls):
+    situation_run(calls, status="fixed", decision="approve", decided_at_ms=calls.now_ms - 60_000)
+
+    run = read()
+
+    assert "door" not in run and "reveal" not in run
+
+
+def test_in_a_situation_the_reveal_names_the_open_door(calls):
+    situation_run(calls, status="fixed", decision="approve", decided_at_ms=9, confidence="certain")
+
+    run = read()
+
+    assert run["reveal"]["open_door"] == 5432
+    assert run["situation"]["id"] == "shop-records"
+
+
+def test_the_machines_run_in_a_situation_never_says_its_door(calls):
+    calls.add_run(RUN_B, "auto", source="expo", status="fixed", door=5432, situation_id="shop-records")
+
+    run = read(RUN_B)
+
+    assert "door" not in run and "situation" not in run and "5432" not in json.dumps(run)
+
+
+def test_a_run_with_no_situation_says_its_door_from_the_start(calls):
+    note_run(calls, status="awaiting_approval")
+    calls.add_run(RUN_B, "auto", source="site", status="open", door=22)
+
+    assert read()["door"] == 22 and "situation" not in read()
+    assert read(RUN_B)["door"] == 22
+
+
+def test_a_run_whose_situation_is_unknown_keeps_its_door_to_itself(calls):
+    note_run(calls, status="awaiting_approval", door=5432, situation_id="taken-out-later")
+
+    run = read()
+
+    assert "door" not in run and "situation" not in run
+
+
+def test_the_summary_says_which_sources_play_situations(calls, monkeypatch):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    monkeypatch.setenv("SITUATION_SOURCES", "rehearsal,expo,schedule")
+
+    body = json.loads(api.handler(request("GET /summary"))["body"])
+
+    assert body["situation_sources"] == ["expo", "rehearsal"]
+
+
+def test_with_the_setting_unset_the_summary_says_no_source_plays_situations(calls, monkeypatch):
+    monkeypatch.setattr(api.store, "table", lambda: EmptyTable())
+    monkeypatch.delenv("SITUATION_SOURCES", raising=False)
+
+    body = json.loads(api.handler(request("GET /summary"))["body"])
+
+    assert body["situation_sources"] == []

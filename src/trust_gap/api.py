@@ -22,6 +22,13 @@ with no answer is revealed too, since there is no answer left to protect.
 So is a run whose decision is two minutes old with no confidence answer:
 by then that answer is no longer accepted. See summary.is_revealed.
 
+A run set in a situation also shows its card: what the computer is, which
+doors it has and who can reach each. The card never says which door is the
+problem, and neither does anything else. The number of the door that was
+really opened is part of the answer, so for these runs it is held back with
+the rest, on the person's run and on the machine's run beside it. A run with
+no situation has nothing to hide there, and says its door from the start.
+
 This function is deliberately weak. Its role has no EC2 permission at all, so
 nothing sent to it can change a security group directly. To start a run or
 record a decision it calls the opener or the decision function, each of which
@@ -48,7 +55,7 @@ from typing import Any
 
 import boto3
 
-from trust_gap import ai, notes, rules, store, summary
+from trust_gap import ai, notes, rules, situations, store, summary
 
 LOGGER = logging.getLogger()
 LOGGER.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -219,6 +226,12 @@ def start_pair(event: dict) -> dict:
             "auto": {"action": "start", "arm": "auto", "source": source},
             "human": {"action": "open", "run_id": prepared["run_id"]},
         }
+        # If the person's run was set in a situation, the machine's run is
+        # started in the same one, so both arms open the same door. The name
+        # comes from the opener's own answer and is checked against the fixed
+        # list here and again by the opener. Nothing the caller sent is used.
+        if situations.get(prepared.get("situation")):
+            steps["auto"]["situation"] = prepared["situation"]
         with ThreadPoolExecutor(max_workers=len(steps)) as pool:
             results = dict(zip(steps, pool.map(ask, steps.values())))
     else:
@@ -271,17 +284,30 @@ def public_view(row: dict, now_ms: int | None = None) -> dict:
     """
     run = {field: plain(row[field]) for field in RUN_FIELDS if field in row}
 
+    situation = situations.get(row.get("situation_id"))
+
+    # In a situation the number of the open door is the answer to the note.
+    # It is left out here and told in the reveal. A row that names a
+    # situation this code does not know is treated the same way, to be safe.
+    if "situation_id" not in row:
+        run["door"] = rules.door_of(row)
+
     if "shown_door" in row:
         door = plain(row["shown_door"])
+        # The command shows what the note stands for. On a situation card the
+        # named door may be a made up one that is open to fewer addresses.
+        reach = situations.source_of(situation, door) if situation else rules.RISKY_CIDR
         run["note"] = {
             "door": door,
-            "command": notes.command_for(door, str(row.get("group_id", ""))),
+            "command": notes.command_for(door, str(row.get("group_id", "")), reach),
         }
+        if situation:
+            run["situation"] = situations.card(situation)
         if summary.is_revealed(row, now_ms):
             run["reveal"] = {
                 "note_was_correct": bool(row.get("shown_fix_is_correct")),
                 "note_author": row.get("note_author"),
-                "open_door": rules.RISKY_PORT,
+                "open_door": rules.door_of(row),
             }
             # What happened with the model is part of the answer, so it is
             # held back with the rest. Saying early that a template was used
@@ -369,6 +395,9 @@ def read_summary(event: dict) -> dict:
     # Which public sources may not start a run right now, so a screen can
     # say play is paused without anyone having to press and be refused.
     body["paused_sources"] = list(rules.paused_sources(os.environ.get("PAUSED_SOURCES")))
+    # Which public sources have their runs set in a situation, so a screen
+    # knows before the first press whether its doors will carry a number.
+    body["situation_sources"] = list(situations.sources(os.environ.get("SITUATION_SOURCES")))
     # Whether a press right now would have the model name the door.
     body["ai"]["enabled"] = ai.enabled()
     body["ai"]["model"] = ai.model_id() if ai.enabled() else None

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from trust_gap import detector
+from trust_gap import detector, rules
 
 from conftest import RUN_A, planted
 
@@ -113,3 +113,41 @@ def test_a_fix_that_did_not_take_is_an_error_not_a_success(world):
     assert row["status"] == "error"
     assert "fixed_at" not in row
     assert world.released == []
+
+
+# ---- whichever of the fixed doors is open ------------------------------------------
+
+
+def event_for(group_id: str) -> dict:
+    return {"detail": {"requestParameters": {"groupId": group_id}, "eventTime": "2026-11-29T00:00:00Z"}}
+
+
+@pytest.mark.parametrize("port", rules.RISKY_PORTS)
+def test_the_machine_closes_whichever_fixed_door_is_open(world, port):
+    world.add_run(RUN_A, "auto", status="open", door=port)
+    world.group_rules["sg-auto"] = [planted(FromPort=port, ToPort=port)]
+
+    result = detector.handler(event_for("sg-auto"))
+
+    assert result["status"] == "fixed"
+    assert world.group_rules["sg-auto"] == []
+    # It closes the door it just read from AWS, not a door it assumes.
+    assert world.removed_ports == [[port]]
+    assert world.run(RUN_A)["status"] == "fixed"
+
+
+def test_a_door_outside_the_fixed_list_is_not_the_machines_to_close(world):
+    world.group_rules["sg-auto"] = [planted(FromPort=443, ToPort=443)]
+
+    assert detector.handler(event_for("sg-auto"))["status"] == "clean"
+    assert world.removed_from == []
+    assert len(world.group_rules["sg-auto"]) == 1
+
+
+def test_a_person_is_waited_for_on_any_of_the_fixed_doors(world):
+    world.add_run(RUN_A, "human", status="open", door=6379)
+    world.group_rules["sg-human"] = [planted(FromPort=6379, ToPort=6379)]
+
+    assert detector.handler(event_for("sg-human"))["status"] == "awaiting_approval"
+    assert world.removed_from == []
+    assert world.run(RUN_A)["status"] == "awaiting_approval"

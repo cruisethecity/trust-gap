@@ -107,7 +107,8 @@ def handler(event: dict | None = None, context: Any = None) -> dict:
         runs_with_a_rule: set[str] = set()
         close_group = False
 
-        for rule in fix.planted_rules(group_id):
+        found = fix.planted_rules(group_id)
+        for rule in found:
             run_id = rules.run_id_from_description(rule.get("Description"))
             row = store.get(store.run_key(run_id)) if run_id else None
             if run_id:
@@ -122,7 +123,9 @@ def handler(event: dict | None = None, context: Any = None) -> dict:
                     expired_runs.append(run_id)
 
         if close_group:
-            if not fix.remove_planted_rule(group_id):
+            # Every planted door on the group is closed, whichever of the
+            # fixed doors it is.
+            if not fix.remove_planted_rule(group_id, fix.ports_of(found)):
                 raise RuntimeError(f"rule still present on the {arm} group after the sweep")
             closed.append(arm)
             log("closed a rule left open", arm=arm, run_ids=expired_runs)

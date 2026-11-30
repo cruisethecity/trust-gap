@@ -73,15 +73,18 @@ def handler(event: dict, context: Any = None) -> dict:
         return {"status": "rejected", "reason": "run id or decision not in the fixed form"}
 
     decided_at, decided_at_ms = store.now()
-    if not _record_decision(run_id, decision, decided_at, decided_at_ms):
+    row = _record_decision(run_id, decision, decided_at, decided_at_ms)
+    if row is None:
         log("not waiting for a decision", run_id=run_id)
         return {"status": "not_waiting", "run_id": run_id}
 
     # The group comes from this function's own settings, never from the row
-    # or the request.
+    # or the request. The door comes from the run's own row, and the fix
+    # refuses it unless it is one of the fixed doors. Whatever it closes, it
+    # then looks at the group again and closes any planted door still there.
     group_id = fix.group_ids()[ARM]
 
-    if not fix.remove_planted_rule(group_id):
+    if not fix.remove_planted_rule(group_id, [rules.door_of(row)]):
         store.stamp(run_id, "error_step", {"error_step": "fix", "status": "error"})
         raise RuntimeError("rule still present after the fix")
 
@@ -111,10 +114,14 @@ def handler(event: dict, context: Any = None) -> dict:
     }
 
 
-def _record_decision(run_id: str, decision: str, decided_at: str, decided_at_ms: int) -> bool:
-    """Write the decision if, and only if, the run is waiting for one."""
+def _record_decision(run_id: str, decision: str, decided_at: str, decided_at_ms: int) -> dict | None:
+    """Write the decision if, and only if, the run is waiting for one.
+
+    Returns the run's row as it stands after the write, or None if the run
+    was not waiting.
+    """
     try:
-        store.table().update_item(
+        written = store.table().update_item(
             Key=store.run_key(run_id),
             UpdateExpression="SET decision = :decision, decided_at = :at, decided_at_ms = :ms",
             ConditionExpression=(
@@ -128,12 +135,13 @@ def _record_decision(run_id: str, decision: str, decided_at: str, decided_at_ms:
                 ":arm": ARM,
                 ":waiting": "awaiting_approval",
             },
+            ReturnValues="ALL_NEW",
         )
     except ClientError as error:
         if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
-            return False
+            return None
         raise
-    return True
+    return written.get("Attributes") or {}
 
 
 def _confidence(run_id: Any, confidence: Any) -> dict:

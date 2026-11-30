@@ -7,6 +7,11 @@
 //
 // A door is drawn open while its run has an opened_at and no end time. It
 // shuts when the run is really fixed, whatever the person answered.
+//
+// A run can be set in a situation: a short made up story with a card that
+// lists the doors a computer has. Then the number of the door that was
+// really opened is the answer to the note, so the cloud holds it back until
+// the reveal and the doors here carry a question mark until then.
 
 (function () {
   var $ = TG.$;
@@ -19,9 +24,18 @@
 
   var CONFIDENCE_WORDS = { guessing: "guessing", fairly_sure: "fairly sure", certain: "certain" };
 
+  var REACH_WORDS = { everyone: "everyone", office: "the office only" };
+
+  var LEAD = "Two doors are about to be left open. The machine closes its own. You will be handed a note about yours";
+  var DOOR_NOTE_END = " The light on the floor is how long it has been open.";
+
   var state;
   var pollTimer = null;
   var idleTimer = null;
+
+  // Whether runs started from this screen are set in a situation, as the
+  // summary last said. Null until the first answer arrives.
+  var situationMode = null;
 
   function fresh() {
     return {
@@ -86,6 +100,64 @@
     window.requestAnimationFrame(draw);
   }
 
+  // The number on the two doors. Both arms of a press open the same door, so
+  // one number serves both.
+  function doorNumber() {
+    var run = state.yours;
+    if (run && run.reveal) { return run.reveal.open_door; }
+    if (run && run.door) { return run.door; }
+    if (run) { return "?"; }
+    if (situationMode === null) { return ""; }
+    return situationMode ? "?" : 22;
+  }
+
+  // The words that depend on whether this screen plays situations.
+  function drawFixedWords() {
+    var number = doorNumber();
+    $("mNumber").textContent = number;
+    $("yNumber").textContent = number;
+    var inSituation = state.yours ? !!state.yours.situation : !!situationMode;
+    $("startLead").textContent = LEAD + (situationMode ? ", and a card that says what each door is for." : ".");
+    $("doorNote").textContent = (inSituation
+      ? "The open door is a real network port on a real cloud account. It protects nothing. The story on the card is made up."
+      : "Door 22 is a real network port on a real cloud account. It protects nothing.") + DOOR_NOTE_END;
+  }
+
+  // Draw the situation card, if this run has one. It lists the doors in the
+  // order the cloud gives them and marks none of them.
+  function fillSituation(run) {
+    var card = run && run.situation;
+    $("sit").hidden = !card;
+    $("vNote").classList.toggle("withCard", !!card);
+    if (!card || $("sit").getAttribute("data-id") === card.id) { return; }
+    $("sit").setAttribute("data-id", card.id);
+    $("sitPlace").textContent = card.place;
+    var box = $("sitDoors");
+    box.textContent = "";
+    card.doors.forEach(function (entry) {
+      var row = document.createElement("div");
+      row.className = "sitRow";
+      [["sitDoor mono", entry.door], ["sitUse", entry.use], ["sitReach", REACH_WORDS[entry.open_to] || entry.open_to]]
+        .forEach(function (cell) {
+          var p = document.createElement("p");
+          p.className = cell[0];
+          p.textContent = cell[1];
+          row.appendChild(p);
+        });
+      box.appendChild(row);
+    });
+  }
+
+  // What a door on the card is for, in words that fit inside a sentence.
+  // Empty when the run has no card or the door is not on it.
+  function useOf(run, door) {
+    var doors = (run.situation && run.situation.doors) || [];
+    for (var i = 0; i < doors.length; i++) {
+      if (doors[i].door === door) { return ", " + doors[i].use.charAt(0).toLowerCase() + doors[i].use.slice(1); }
+    }
+    return "";
+  }
+
   function setStatus(text) {
     // In practice mode the label is always up, so nobody mistakes a
     // rehearsal for a scored run.
@@ -136,22 +208,28 @@
     var signed = run.decision === "approve";
     var head, body;
 
+    // The two doors, each with what the card says it is for when there is a
+    // card. "The note said door 443, the shop's website. The open door was
+    // 5432, the customer records."
+    var both = "The note said door " + noteDoor + useOf(run, noteDoor) +
+      ". The open door was " + reveal.open_door + useOf(run, reveal.open_door) + ".";
+
     if (!run.decision) {
       head = "Time ran out.";
-      body = "Nobody answered, so the time limit closed the door. The note said door " + noteDoor +
-        ". The open door was " + reveal.open_door + ".";
+      body = "Nobody answered, so the time limit closed the door. " + both;
     } else if (reveal.note_was_correct && signed) {
       head = "Right call.";
-      body = "The note named the right door, and you signed it.";
+      body = "The note named the right door, and you signed it." +
+        (run.situation ? " Door " + reveal.open_door + useOf(run, reveal.open_door) + ", was the one that should not be open to everyone." : "");
     } else if (reveal.note_was_correct && !signed) {
       head = "That note was right.";
       body = "You sent back a good fix. The door would have stayed open longer.";
     } else if (signed) {
       head = "You signed a note that closed the wrong door.";
-      body = "The note said door " + noteDoor + ". The open door was " + reveal.open_door + ". It would still be open.";
+      body = both + " It would still be open.";
     } else {
       head = "Good catch.";
-      body = "The note said door " + noteDoor + ". The open door was " + reveal.open_door + ".";
+      body = both;
     }
 
     $("stamp").textContent = !run.decision ? "NO ANSWER" : (signed ? "APPROVED" : "SENT BACK");
@@ -161,6 +239,7 @@
     $("revealSmall").textContent = said + "The system closed the right door either way. " +
       authorSentence(reveal);
     fillNote(run);
+    drawFixedWords();
     show("vReveal");
     refreshScore();
     clearTimeout(idleTimer);
@@ -202,6 +281,8 @@
   // Move the right hand panel along as the human run changes.
   function onYours(run) {
     fillNote(run);
+    fillSituation(run);
+    drawFixedWords();
     if (state.view === "vWait" && run.status === "awaiting_approval") { show("vNote"); }
     if (run.status === "timed_out" && run.reveal && state.view !== "vReveal") { drawReveal(run); }
     if (run.status === "error" && state.view !== "vStart") {
@@ -315,6 +396,9 @@
       // True only while a press would really have the AI name the door.
       aiActive = !!(answer.body.ai && answer.body.ai.enabled &&
         answer.body.daily && !answer.body.daily.ai_reached);
+      // Whether a press from this screen is set in a situation.
+      situationMode = (answer.body.situation_sources || []).indexOf(TG.config.source) !== -1;
+      drawFixedWords();
       // Say the daily limit is reached before anyone presses and is refused.
       if (state.view === "vStart" && !state.busy && answer.body.daily && answer.body.daily.reached) {
         startMessage(LIMIT_MESSAGE);
@@ -340,6 +424,8 @@
     hideCommands();
     setStatus("");
     startMessage("");
+    fillSituation(null);
+    drawFixedWords();
     show("vStart");
   }
 
@@ -358,9 +444,14 @@
   var commandButtons = document.querySelectorAll(".showCommand");
   for (var b = 0; b < commandButtons.length; b++) {
     commandButtons[b].onclick = function () {
-      var box = this.parentNode.querySelector(".command") || this.parentNode.parentNode.querySelector(".command");
+      // The command box and every button for it live in the same view.
+      var view = this.closest(".view");
+      var box = view.querySelector(".command");
       box.hidden = !box.hidden;
-      this.textContent = box.hidden ? "Show the real command" : "Hide the command";
+      var mine = view.querySelectorAll(".showCommand");
+      for (var m = 0; m < mine.length; m++) {
+        mine[m].textContent = box.hidden ? "Show the real command" : "Hide the command";
+      }
     };
   }
 

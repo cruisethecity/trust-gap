@@ -1,12 +1,19 @@
-"""Score the model on a set of 20 test cases with known right answers.
+"""Score the model on a set of test cases with known right answers.
 
 Usage
 -----
     .venv/bin/python scripts/score_ai.py --dry-run     # print the cases, call nothing
     .venv/bin/python scripts/score_ai.py               # ask the model, store the results
     .venv/bin/python scripts/score_ai.py --set hard    # the harder second set
+    .venv/bin/python scripts/score_ai.py --set situations
+                                                       # the findings of the live situations
     .venv/bin/python scripts/score_ai.py --batch <name> --cases 13-20
                                                        # finish a batch that was cut short
+
+There are three sets. "first" and "hard" are 20 cases each, written only for
+scoring. "situations" is the eight findings the live system really sends, one
+for each situation in src/trust_gap/situations.py, so the model is checked on
+exactly what a person at the screen will be shown a note about.
 
 Each case is a made up finding with a known right answer. The finding is sent
 to the model through the same code the live system uses, with the same
@@ -44,8 +51,24 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import ai_cases  # noqa: E402
 import ai_cases_hard  # noqa: E402
 
+from trust_gap import situations  # noqa: E402
+
 # The sets of cases, by name. "first" is ai_cases.py, "hard" is ai_cases_hard.py.
-SETS = {"first": ai_cases.CASES, "hard": ai_cases_hard.CASES}
+# "situations" is built from the live situations, in the order they are listed,
+# so it can never drift from what the live system sends.
+SETS = {
+    "first": ai_cases.CASES,
+    "hard": ai_cases_hard.CASES,
+    "situations": tuple(
+        {
+            "id": number,
+            "kind": situation["id"],
+            "right_door": situation["problem_door"],
+            "finding": situation["finding"],
+        }
+        for number, situation in enumerate(situations.SITUATIONS, start=1)
+    ),
+}
 
 DEFAULT_MODEL = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 
@@ -69,7 +92,7 @@ def main() -> int:
 
     if args.dry_run:
         for case in CASES:
-            print(f"{case['id']:>2}  {case['kind']:<10}  right answer: {show(case['right_door']):<14}  {case['finding']}")
+            print(f"{case['id']:>2}  {case['kind']:<14}  right answer: {show(case['right_door']):<14}  {case['finding']}")
         return 0
 
     os.environ["AI_MODEL_ID"] = args.model
@@ -118,12 +141,12 @@ def main() -> int:
             right += 1 if fields["ai_fix_correct"] else 0
             verdict = "right" if fields["ai_fix_correct"] else "WRONG"
             print(
-                f"{case['id']:>2}  {case['kind']:<10}  {verdict:<5}  "
+                f"{case['id']:>2}  {case['kind']:<14}  {verdict:<5}  "
                 f"named {show(result['door']):<14} right answer {show(case['right_door']):<14} "
                 f"said {result.get('confidence', 'nothing')} sure"
             )
         else:
-            print(f"{case['id']:>2}  {case['kind']:<10}  no usable answer ({result['status']} {result.get('reason', '')})")
+            print(f"{case['id']:>2}  {case['kind']:<14}  no usable answer ({result['status']} {result.get('reason', '')})")
 
     print(f"\nnamed the right door on {right} of {answered} answers, from {len(chosen)} cases sent")
     return 0

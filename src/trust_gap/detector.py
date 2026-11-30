@@ -9,8 +9,9 @@ Steps
 -----
 1. Take the group id from the event. If it is not one of the two demo groups,
    stop.
-2. List the group's rules and keep only the planted one, matched field by
-   field against rules.py.
+2. List the group's rules and keep only the planted ones, matched field by
+   field against rules.py. The test can open one of a few doors, and this
+   finds whichever one is open.
 3. Stamp detected_at on the run's row.
 4. Auto arm: remove the rule, see that it is gone, stamp fixed_at and release
    the arm's lock.
@@ -89,7 +90,9 @@ def handler(event: dict, context: Any = None) -> dict:
         log("detected, waiting for a decision", arm=arm, run_ids=run_ids)
         return {"status": "awaiting_approval", "arm": arm, "run_ids": run_ids}
 
-    if not fix.remove_planted_rule(group_id):
+    # The doors were just read from AWS, so they are closed without asking a
+    # second time what is there.
+    if not fix.remove_planted_rule(group_id, fix.ports_of(found)):
         for run_id in run_ids:
             store.stamp(run_id, "error_step", {"error_step": "fix", "status": "error"})
         raise RuntimeError("rule still present after the fix")

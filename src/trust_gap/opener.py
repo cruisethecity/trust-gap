@@ -7,10 +7,25 @@ Input
     {"arm": "auto" | "human", "source": ..., "action": "start" | "prepare"}
     {"action": "open", "run_id": "<run id from a prepare>"}
 
-Arm and source are checked against fixed lists. A run id must have the exact
-shape of one and must belong to a run this function prepared. Nothing else in
-the event is read. The rule itself comes from rules.py and cannot be changed
-by the caller.
+A start or a prepare may also name a situation:
+
+    {..., "situation": "<an id from situations.py>"}
+
+Arm and source are checked against fixed lists, and so is a situation. A run
+id must have the exact shape of one and must belong to a run this function
+prepared. Nothing else in the event is read. The rule itself comes from
+rules.py and cannot be changed by the caller.
+
+Which door
+----------
+A run opens the default door unless it is set in a situation. Then it opens
+that situation's problem door, read from the fixed list in situations.py. A
+caller can pick a situation by name. It cannot send a port.
+
+A human arm run from a source listed in SITUATION_SOURCES is set in a
+situation picked here at random, when the caller named none. The answer to a
+prepare says which one, so the caller can start the machine's run in the same
+situation and both arms open the same door.
 
 Two halves
 ----------
@@ -55,7 +70,7 @@ from typing import Any
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from trust_gap import ai, notes, rules, store
+from trust_gap import ai, notes, rules, situations, store
 
 LOGGER = logging.getLogger()
 LOGGER.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -104,13 +119,23 @@ def handler(event: dict, context: Any = None) -> dict:
         log("rejected input", arm=str(arm), source=str(source))
         return {"status": "rejected", "reason": "arm or source not in the fixed list"}
 
-    prepared = _prepare(arm, source)
+    situation = None
+    if event.get("situation") is not None:
+        situation = situations.get(event["situation"])
+        if situation is None:
+            log("rejected input", arm=arm, source=source, reason="situation")
+            return {"status": "rejected", "reason": "situation not in the fixed list"}
+
+    prepared = _prepare(arm, source, situation)
+    # The door is this function's own business. It is taken off the answer
+    # here so that it travels no further than it has to.
+    door = prepared.pop("door", rules.DEFAULT_PORT)
     if prepared["status"] != "prepared" or action == "prepare":
         return prepared
-    return _open(prepared["run_id"], arm, source)
+    return _open(prepared["run_id"], arm, source, door)
 
 
-def _prepare(arm: str, source: str) -> dict:
+def _prepare(arm: str, source: str, situation: dict | None = None) -> dict:
     """The slow half: lock, count, settle the note, write the row."""
     # A public source can be switched off for a while, for example the site
     # while the same doors are in use at an expo. Checked before anything is
@@ -126,7 +151,7 @@ def _prepare(arm: str, source: str) -> dict:
         return {"status": "busy", "arm": arm}
 
     try:
-        return _settle(run_id, arm, source)
+        return _settle(run_id, arm, source, situation)
     except Exception:
         # No door is open yet, so give the arm back now. Left alone, the lock
         # would hold the arm until the sweeper freed it.
@@ -134,8 +159,8 @@ def _prepare(arm: str, source: str) -> dict:
         raise
 
 
-def _settle(run_id: str, arm: str, source: str) -> dict:
-    """What prepare does once it holds the lock: count, settle the note, write the row."""
+def _settle(run_id: str, arm: str, source: str, situation: dict | None = None) -> dict:
+    """What prepare does once it holds the lock: count, settle the door and the note, write the row."""
     # A daily ceiling on runs started by the public. Checked after the lock so
     # that a press refused as busy does not use up any of the allowance.
     if source in rules.PUBLIC_SOURCES:
@@ -145,8 +170,20 @@ def _settle(run_id: str, arm: str, source: str) -> dict:
             log("daily limit reached", arm=arm, source=source)
             return {"status": "capped", "arm": arm}
 
-    # Only the human arm is shown a note. Which note is settled here, before
-    # the rule exists, and stored with the run so it cannot change later.
+    # A person's run from a source that plays situations is set in one, picked
+    # here, unless the caller already named one.
+    if (
+        situation is None
+        and arm == "human"
+        and source in situations.sources(os.environ.get("SITUATION_SOURCES"))
+    ):
+        situation = situations.choose()
+
+    # The door this run opens. It is settled here, before the rule exists,
+    # and stored with the run so that opening it later reads the same door.
+    door = situation["problem_door"] if situation else rules.DEFAULT_PORT
+
+    # Only the human arm is shown a note. Which note is settled here too.
     note: dict = {}
     if arm == "human":
         asked: dict = {}
@@ -156,14 +193,26 @@ def _settle(run_id: str, arm: str, source: str) -> dict:
             # will be shown a planted note. That keeps the wait the same for
             # every run, so how long the door takes to open cannot give a
             # planted note away, and it scores the model on every run.
-            ai_result = ai.consult()
-            asked = ai.run_fields(ai_result)
+            #
+            # It is sent what a person at the screen is shown, in a
+            # firewall's own words: the situation's finding, or the plain
+            # finding for the one door when there is no situation.
+            ai_result = ai.consult(situation["finding"] if situation else ai.live_finding(door))
+            asked = ai.run_fields(ai_result, right_door=door)
         note = {
             **notes.choose_note(
-                source, os.environ.get("PLANTED_RATE", "0"), ai_result=ai_result
+                source,
+                os.environ.get("PLANTED_RATE", "0"),
+                ai_result=ai_result,
+                right_door=door,
+                decoy_door=situation["decoy_door"] if situation else None,
             ),
             **asked,
         }
+
+    placed = {"door": door}
+    if situation:
+        placed["situation_id"] = situation["id"]
 
     requested_at, requested_at_ms = store.now()
     store.table().put_item(
@@ -176,11 +225,23 @@ def _settle(run_id: str, arm: str, source: str) -> dict:
             "status": "opening",
             "open_requested_at": requested_at,
             "open_requested_at_ms": requested_at_ms,
+            **placed,
             **note,
         }
     )
-    log("prepared", run_id=run_id, arm=arm, source=source, ai_status=note.get("ai_status"))
-    return {"status": "prepared", "run_id": run_id, "arm": arm, "source": source}
+    log(
+        "prepared",
+        run_id=run_id,
+        arm=arm,
+        source=source,
+        door=door,
+        situation=placed.get("situation_id"),
+        ai_status=note.get("ai_status"),
+    )
+    prepared = {"status": "prepared", "run_id": run_id, "arm": arm, "source": source, "door": door}
+    if situation:
+        prepared["situation"] = situation["id"]
+    return prepared
 
 
 def _open_prepared(run_id: Any) -> dict:
@@ -205,17 +266,22 @@ def _open_prepared(run_id: Any) -> dict:
         log("already opening", run_id=run_id)
         return {"status": "rejected", "reason": "that run is already being opened"}
 
-    return _open(run_id, row["arm"], str(row.get("source")))
+    return _open(run_id, row["arm"], str(row.get("source")), rules.door_of(row))
 
 
-def _open(run_id: str, arm: str, source: str) -> dict:
-    """The fast half: add the rule and stamp the time."""
+def _open(run_id: str, arm: str, source: str, door: int = rules.DEFAULT_PORT) -> dict:
+    """The fast half: add the rule and stamp the time.
+
+    The rule is built in rules.py, which refuses any door that is not on its
+    fixed list. A door that is refused there is handled like any other
+    failure to open: the run is marked as an error and the arm is given back.
+    """
     try:
         ec2().authorize_security_group_ingress(
             GroupId=group_ids()[arm],
-            IpPermissions=[rules.risky_permission(run_id)],
+            IpPermissions=[rules.risky_permission(run_id, door)],
         )
-    except (ClientError, BotoCoreError) as error:
+    except (ClientError, BotoCoreError, ValueError) as error:
         store.table().update_item(
             Key=store.run_key(run_id),
             UpdateExpression="SET #status = :error, error_step = :step",

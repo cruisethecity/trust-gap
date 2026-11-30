@@ -4,6 +4,11 @@
 # Starts one run of the test. It plants the risky rule on one arm's security
 # group and writes the run's row. See src/trust_gap/opener.py for the steps.
 #
+# The rule it plants is one of six fixed doors. AWS does not let a permission
+# to add a rule be limited by port number, so that list is enforced in the
+# code, in src/trust_gap/rules.py, and not in the role below. What the role
+# does enforce is where: the two demo groups and nowhere else.
+#
 # Three things call it: the public API when someone presses the button, the
 # hourly schedule, and the trial script run by hand.
 ###############################################################################
@@ -115,6 +120,10 @@ resource "aws_lambda_function" "opener" {
 
       # Public sources that are switched off for now. Empty means none.
       PAUSED_SOURCES = join(",", var.paused_sources)
+
+      # Public sources whose runs are set in a situation. Empty means none,
+      # and then every run opens the default door.
+      SITUATION_SOURCES = join(",", var.situation_sources)
     }
   }
 

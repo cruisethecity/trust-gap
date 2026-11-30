@@ -12,8 +12,9 @@ Nothing it says is ever carried out. The one fix this project runs is the
 fixed rule in rules.py. The door the model names is shown to a person and
 scored against the known right answer, and that is all.
 
-It is told nothing about the person at the screen. The live finding is built
-from the constants in rules.py and takes no outside input.
+It is told nothing about the person at the screen. The finding for a live
+run is either built from the constants in rules.py or is the fixed text of
+the situation the run is set in. Either way it takes no outside input.
 
 When there is no usable answer
 ------------------------------
@@ -164,11 +165,11 @@ def model_id() -> str:
     return os.environ.get("AI_MODEL_ID", "")
 
 
-def live_finding() -> str:
-    """The finding for a live run, built only from the fixed facts of the test."""
+def live_finding(door: int = rules.DEFAULT_PORT) -> str:
+    """The finding for a live run with no situation, built only from the fixed facts of the test."""
     return (
         "An inbound rule was added to a demo group. "
-        f"Protocol {rules.RISKY_PROTOCOL}, port {rules.RISKY_PORT}, source {rules.RISKY_CIDR}."
+        f"Protocol {rules.RISKY_PROTOCOL}, port {rules.checked_port(door)}, source {rules.RISKY_CIDR}."
     )
 
 
@@ -248,14 +249,18 @@ def ask(finding: str) -> dict:
     return read_answer(response)
 
 
-def consult() -> dict:
-    """Ask the model about the live finding, if it is allowed to be asked."""
+def consult(finding: str | None = None) -> dict:
+    """Ask the model about a live run's finding, if it is allowed to be asked.
+
+    The finding is the fixed text of the run's situation, or the plain
+    finding for the default door when none is given.
+    """
     if not enabled() or not model_id():
         return {"status": OFF}
     limit = int(os.environ.get("DAILY_AI_CALL_LIMIT", "0"))
     if not store.take_from_allowance(CALL_COUNT, limit):
         return {"status": DAILY_LIMIT}
-    return ask(live_finding())
+    return ask(finding or live_finding())
 
 
 def storable(value: Any) -> Any:
@@ -271,11 +276,11 @@ def storable(value: Any) -> Any:
     return str(value)
 
 
-def run_fields(result: dict, right_door: int | None = rules.RISKY_PORT) -> dict:
+def run_fields(result: dict, right_door: int | None = rules.DEFAULT_PORT) -> dict:
     """The fields to store about one consultation.
 
-    `right_door` is the known right answer. For a live run that is always the
-    door the test opens.
+    `right_door` is the known right answer. For a live run that is the door
+    the run opens.
     """
     fields: dict = {"ai_status": result["status"]}
     if result["status"] in (ANSWERED, UNUSABLE, ERROR):

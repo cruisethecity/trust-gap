@@ -20,12 +20,16 @@ RUN_B = "b" * 32
 
 
 def planted(run_id: str | None = RUN_A, **changes) -> dict:
-    """One rule as EC2 would list it, matching the planted shape by default."""
+    """One rule as EC2 would list it, matching the planted shape by default.
+
+    The default door is the one a run opens when it is not set in a
+    situation. Pass FromPort and ToPort for any other.
+    """
     rule = {
         "IsEgress": False,
         "IpProtocol": rules.RISKY_PROTOCOL,
-        "FromPort": rules.RISKY_PORT,
-        "ToPort": rules.RISKY_PORT,
+        "FromPort": rules.DEFAULT_PORT,
+        "ToPort": rules.DEFAULT_PORT,
         "CidrIpv4": rules.RISKY_CIDR,
         "Description": f"{rules.DESCRIPTION_PREFIX}{run_id}" if run_id else "",
     }
@@ -40,6 +44,9 @@ class World:
         self.group_rules: dict[str, list[dict]] = {"sg-auto": [], "sg-human": []}
         self.rows: dict[str, dict] = {}
         self.removed_from: list[str] = []
+        # The doors each fix was told to close, in the order the fixes ran.
+        # None means the caller named none and the group was read first.
+        self.removed_ports: list[list[int] | None] = []
         self.released: list[tuple[str, str]] = []
         self.now_ms = 1_000_000
         self.fix_works = True
@@ -63,8 +70,9 @@ def world(monkeypatch) -> World:
     def planted_rules(group_id):
         return [rule for rule in world.group_rules[group_id] if rules.is_risky(rule)]
 
-    def remove_planted_rule(group_id):
+    def remove_planted_rule(group_id, ports=None):
         world.removed_from.append(group_id)
+        world.removed_ports.append(ports)
         if world.fix_works:
             world.group_rules[group_id] = [
                 rule for rule in world.group_rules[group_id] if not rules.is_risky(rule)

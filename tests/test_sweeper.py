@@ -204,3 +204,18 @@ def test_the_sweeper_does_not_write_over_a_run_a_person_just_finished(world, mon
 
     row = world.run(RUN_A)
     assert row["status"] == "fixed" and "closed_by" not in row
+
+
+# ---- whichever of the fixed doors is open ------------------------------------------
+
+
+def test_a_rule_on_any_fixed_door_is_closed_once_it_is_past_the_limit(world):
+    world.add_run(RUN_A, "human", status="awaiting_approval", opened_at_ms=world.now_ms - 181_000, door=5432)
+    world.group_rules["sg-human"] = [planted(FromPort=5432, ToPort=5432)]
+
+    result = sweeper.handler()
+
+    assert result["closed"] == ["human"]
+    assert world.group_rules["sg-human"] == []
+    assert world.removed_ports == [[5432]]
+    assert world.run(RUN_A)["status"] == "timed_out"

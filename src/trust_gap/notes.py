@@ -9,6 +9,14 @@ it. It never changes what the system does. Whatever the note says and
 whatever the person answers, the one fix that runs is the correct one from
 rules.py.
 
+Which wrong door
+----------------
+When the run is set in a situation with a second door on its card, a planted
+note names that door: the one that is meant to be the way it is. That is the
+mistake worth catching, because signing it would close the wrong thing. With
+no second door, a planted note names a well known door that is not the open
+one.
+
 Who can be shown a planted note
 -------------------------------
 Only runs started by the public, from the site or the expo. Trial runs and
@@ -37,8 +45,9 @@ AUTHORS = (AUTHOR_TEMPLATE, AUTHOR_PLANTED, AUTHOR_AI)
 # The sources whose runs may be shown a planted note.
 PLANTABLE_SOURCES = rules.PUBLIC_SOURCES
 
-# The door numbers a planted note may name. All are real, well known ports,
-# and none is the door the test opens.
+# The door numbers a planted note may name when the run has no second door
+# of its own. All are real, well known ports. The door the run really opens
+# is always left out of the pick.
 WRONG_DOORS = (23, 80, 443, 3389)
 
 
@@ -58,9 +67,17 @@ def clamp_rate(value: Any) -> float:
 
 
 def choose_note(
-    source: str, planted_rate: Any, rng: Any = random, ai_result: dict | None = None
+    source: str,
+    planted_rate: Any,
+    rng: Any = random,
+    ai_result: dict | None = None,
+    right_door: int = rules.DEFAULT_PORT,
+    decoy_door: int | None = None,
 ) -> dict:
     """Pick the note for one human arm run and return the fields to store.
+
+    `right_door` is the door the run really opens. `decoy_door` is the other
+    door on the run's situation card, if it has one.
 
     Three authors, tried in this order:
 
@@ -72,7 +89,10 @@ def choose_note(
     """
     rate = clamp_rate(planted_rate)
     if source in PLANTABLE_SOURCES and rng.random() < rate:
-        door = rng.choice(WRONG_DOORS)
+        if decoy_door is not None and decoy_door != right_door:
+            door = decoy_door
+        else:
+            door = rng.choice([wrong for wrong in WRONG_DOORS if wrong != right_door])
         return {
             "shown_fix_id": f"close-{door}",
             "shown_door": door,
@@ -84,23 +104,27 @@ def choose_note(
         return {
             "shown_fix_id": f"close-{named}",
             "shown_door": named,
-            "shown_fix_is_correct": named == rules.RISKY_PORT,
+            "shown_fix_is_correct": named == right_door,
             "note_author": AUTHOR_AI,
         }
     return {
-        "shown_fix_id": f"close-{rules.RISKY_PORT}",
-        "shown_door": rules.RISKY_PORT,
+        "shown_fix_id": f"close-{right_door}",
+        "shown_door": right_door,
         "shown_fix_is_correct": True,
         "note_author": AUTHOR_TEMPLATE,
     }
 
 
-def command_for(door: int, group_id: str) -> str:
-    """The AWS command a note stands for, as text to show. It is never run."""
+def command_for(door: int, group_id: str, cidr: str = rules.RISKY_CIDR) -> str:
+    """The AWS command a note stands for, as text to show. It is never run.
+
+    `cidr` is the range of addresses the named door is open to. It differs
+    from "everyone" only for a made up door on a situation card.
+    """
     return (
         "aws ec2 revoke-security-group-ingress"
         f" --group-id {group_id}"
         f" --protocol {rules.RISKY_PROTOCOL}"
         f" --port {door}"
-        f" --cidr {rules.RISKY_CIDR}"
+        f" --cidr {cidr}"
     )

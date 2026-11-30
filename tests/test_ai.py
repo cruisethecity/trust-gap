@@ -288,3 +288,16 @@ def test_the_wait_has_a_ceiling(monkeypatch, value):
     monkeypatch.setenv("AI_READ_TIMEOUT_SECONDS", value)
 
     assert ai.read_timeout_seconds() == 120
+
+
+# ---- which finding is sent ---------------------------------------------------------
+
+
+def test_the_plain_finding_names_the_door_it_is_given():
+    assert "port 22, source 0.0.0.0/0" in ai.live_finding()
+    assert "port 5432, source 0.0.0.0/0" in ai.live_finding(5432)
+
+
+def test_the_plain_finding_cannot_be_built_for_a_door_outside_the_fixed_list():
+    with pytest.raises(ValueError):
+        ai.live_finding(443)

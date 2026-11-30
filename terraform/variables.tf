@@ -113,6 +113,17 @@ variable "paused_sources" {
   }
 }
 
+variable "situation_sources" {
+  description = "Public sources whose runs are set in a situation: a short made up story with a card of doors, where the door that is really opened is one of six and a wrong note names the door that is meant to be open. Empty means every run is the plain one, door 22. The hourly run is never set in a situation."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for name in var.situation_sources : contains(["site", "expo", "rehearsal"], name)])
+    error_message = "Only the public sources can play situations: site, expo or rehearsal."
+  }
+}
+
 variable "ai_enabled" {
   description = "Whether a model is asked to name the door on public human arm runs. Off by default. When off, the note comes from the template and the screen says so."
   type        = bool

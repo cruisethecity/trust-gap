@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from trust_gap import ai, opener, store
+from trust_gap import ai, opener, situations, store
 
 from conftest import RUN_A
 
@@ -247,8 +247,8 @@ def model_says(monkeypatch):
     asked = []
 
     def install(result):
-        def consult():
-            asked.append(1)
+        def consult(finding=None):
+            asked.append(finding)
             return result
 
         monkeypatch.setattr(ai, "consult", consult)
@@ -291,7 +291,7 @@ def test_a_wrong_door_from_the_model_is_shown_but_the_rule_added_is_still_the_fi
 
 
 def test_the_model_is_asked_before_the_rule_exists(recorder, monkeypatch):
-    def consult():
+    def consult(finding=None):
         assert recorder.rules == [], "the door must not be open while the model is thinking"
         return ANSWER
 
@@ -387,7 +387,7 @@ def test_a_failure_while_preparing_gives_the_arm_back_at_once(world, monkeypatch
 
 
 def test_a_failure_asking_the_model_gives_the_arm_back_at_once(world, monkeypatch):
-    def unwell():
+    def unwell(finding=None):
         raise RuntimeError("the allowance could not be read")
 
     monkeypatch.setattr(store, "take_lock", lambda arm, run_id: True)
@@ -397,3 +397,208 @@ def test_a_failure_asking_the_model_gives_the_arm_back_at_once(world, monkeypatc
         opener.handler({"action": "prepare", "arm": "human", "source": "expo"})
 
     assert [arm for arm, _ in world.released] == ["human"]
+
+
+# ---- which door a run opens --------------------------------------------------------
+
+
+def test_a_run_with_no_situation_opens_the_default_door_and_says_so_on_its_row(recorder):
+    opener.handler({"arm": "auto", "source": "schedule"})
+
+    assert recorder.items[0]["door"] == 22
+    assert "situation_id" not in recorder.items[0]
+    assert recorder.rules[0][1][0]["FromPort"] == 22
+
+
+@pytest.mark.parametrize("arm", ["auto", "human"])
+@pytest.mark.parametrize("situation", situations.SITUATIONS, ids=lambda s: s["id"])
+def test_a_named_situation_opens_its_problem_door(recorder, arm, situation):
+    result = opener.handler({"arm": arm, "source": "trial", "situation": situation["id"]})
+
+    assert result["status"] == "open"
+    row = recorder.items[0]
+    assert row["door"] == situation["problem_door"]
+    assert row["situation_id"] == situation["id"]
+    group, permissions = recorder.rules[0]
+    assert group == f"sg-{arm}"
+    assert permissions[0]["FromPort"] == permissions[0]["ToPort"] == situation["problem_door"]
+    assert permissions[0]["IpRanges"][0]["CidrIp"] == "0.0.0.0/0"
+
+
+@pytest.mark.parametrize("bad", ["", "no-such-place", "SHOP-RECORDS", 5432, ["shop-records"], {"id": "shop-records"}, True])
+def test_a_situation_outside_the_fixed_list_is_refused_before_any_lock_or_rule(world, monkeypatch, bad):
+    def fail(*args, **kwargs):
+        raise AssertionError("nothing should be reached on a bad situation")
+
+    monkeypatch.setattr(store, "take_lock", fail)
+    monkeypatch.setattr(opener, "ec2", fail)
+
+    assert opener.handler({"arm": "auto", "source": "trial", "situation": bad})["status"] == "rejected"
+
+
+def test_a_caller_cannot_send_a_port(recorder):
+    # A door number in the event is not read at all. The run opens the
+    # default door, exactly as if nothing had been sent.
+    opener.handler({"arm": "auto", "source": "trial", "door": 3389, "port": 3389, "FromPort": 3389})
+
+    assert recorder.items[0]["door"] == 22
+    assert recorder.rules[0][1][0]["FromPort"] == 22
+
+
+def test_the_door_never_leaves_with_the_answer(recorder):
+    prepared = opener.handler({"action": "prepare", "arm": "human", "source": "trial", "situation": "shop-records"})
+    started = opener.handler({"arm": "auto", "source": "trial", "situation": "shop-records"})
+
+    assert "door" not in prepared and "door" not in started
+    assert prepared["situation"] == "shop-records"
+
+
+def test_open_reads_the_door_a_prepared_run_settled_on(recorder, world):
+    world.add_run(RUN_A, "human", source="expo", status="opening", door=6379, situation_id="app-memory")
+
+    opener.handler({"action": "open", "run_id": RUN_A, "situation": "shop-records", "door": 22})
+
+    assert recorder.rules[0][1][0]["FromPort"] == 6379
+
+
+def test_a_stored_door_outside_the_fixed_list_opens_nothing_and_frees_the_arm(recorder, world):
+    world.add_run(RUN_A, "human", source="expo", status="opening", door=443)
+
+    result = opener.handler({"action": "open", "run_id": RUN_A})
+
+    assert result["status"] == "error"
+    assert recorder.rules == []
+    assert [arm for arm, _ in world.released] == ["human"]
+
+
+# ---- a source that plays situations ------------------------------------------------
+
+
+class Picks:
+    """Stands in for the random choice of a situation."""
+
+    def __init__(self, monkeypatch, situation_id):
+        self.count = 0
+        chosen = situations.BY_ID[situation_id]
+
+        def choose(rng=None):
+            self.count += 1
+            return chosen
+
+        monkeypatch.setattr(situations, "choose", choose)
+
+
+def test_with_the_setting_unset_no_run_is_set_in_a_situation(recorder, monkeypatch):
+    picks = Picks(monkeypatch, "shop-records")
+    monkeypatch.delenv("SITUATION_SOURCES", raising=False)
+
+    for source in ("site", "expo", "rehearsal", "trial", "schedule"):
+        opener.handler({"arm": "human", "source": source})
+
+    assert picks.count == 0
+    assert all(row["door"] == 22 and "situation_id" not in row for row in recorder.items)
+
+
+def test_a_persons_run_from_a_listed_source_is_set_in_a_situation(recorder, monkeypatch):
+    Picks(monkeypatch, "shop-records")
+    monkeypatch.setenv("SITUATION_SOURCES", "expo,rehearsal")
+
+    result = opener.handler({"action": "prepare", "arm": "human", "source": "expo"})
+
+    assert result["situation"] == "shop-records"
+    assert recorder.items[0]["situation_id"] == "shop-records"
+    assert recorder.items[0]["door"] == 5432
+
+
+def test_a_source_that_is_not_listed_keeps_the_plain_run(recorder, monkeypatch):
+    picks = Picks(monkeypatch, "shop-records")
+    monkeypatch.setenv("SITUATION_SOURCES", "expo,rehearsal")
+
+    result = opener.handler({"action": "prepare", "arm": "human", "source": "site"})
+
+    assert picks.count == 0
+    assert "situation" not in result
+    assert recorder.items[0]["door"] == 22 and "situation_id" not in recorder.items[0]
+
+
+def test_the_machines_run_is_not_given_a_situation_of_its_own(recorder, monkeypatch):
+    # It is started in the situation the person's run was given, by name.
+    picks = Picks(monkeypatch, "shop-records")
+    monkeypatch.setenv("SITUATION_SOURCES", "expo")
+
+    opener.handler({"arm": "auto", "source": "expo"})
+
+    assert picks.count == 0 and recorder.items[0]["door"] == 22
+
+
+def test_a_named_situation_is_kept_and_not_picked_again(recorder, monkeypatch):
+    picks = Picks(monkeypatch, "shop-records")
+    monkeypatch.setenv("SITUATION_SOURCES", "expo")
+
+    opener.handler({"arm": "human", "source": "expo", "situation": "app-memory"})
+
+    assert picks.count == 0 and recorder.items[0]["situation_id"] == "app-memory"
+
+
+def test_the_hourly_run_cannot_be_set_in_a_situation_by_the_setting(recorder, monkeypatch):
+    picks = Picks(monkeypatch, "shop-records")
+    monkeypatch.setenv("SITUATION_SOURCES", "schedule,trial,expo")
+
+    opener.handler({"arm": "human", "source": "schedule"})
+    opener.handler({"arm": "human", "source": "trial"})
+
+    assert picks.count == 0
+
+
+# ---- the note and the model in a situation -----------------------------------------
+
+
+def test_in_a_situation_the_model_is_sent_that_situations_finding(recorder, model_says):
+    asked = model_says({**ANSWER, "door": 5432})
+
+    opener.handler({"arm": "human", "source": "expo", "situation": "shop-records"})
+
+    assert asked == [situations.BY_ID["shop-records"]["finding"]]
+    row = recorder.items[0]
+    assert row["ai_door"] == 5432 and row["ai_fix_correct"] is True
+    assert row["shown_door"] == 5432 and row["shown_fix_is_correct"] is True
+
+
+def test_with_no_situation_the_model_is_sent_the_plain_finding(recorder, model_says):
+    asked = model_says(ANSWER)
+
+    opener.handler({"arm": "human", "source": "expo"})
+
+    assert asked == [ai.live_finding(22)]
+
+
+def test_in_a_situation_the_model_naming_the_other_door_is_wrong(recorder, model_says):
+    model_says({**ANSWER, "door": 443})
+
+    opener.handler({"arm": "human", "source": "expo", "situation": "shop-records"})
+
+    row = recorder.items[0]
+    assert row["note_author"] == "ai" and row["shown_door"] == 443
+    assert row["shown_fix_is_correct"] is False and row["ai_fix_correct"] is False
+    # What it said changes nothing about the door that is opened.
+    assert recorder.rules[0][1][0]["FromPort"] == 5432
+
+
+def test_in_a_situation_a_planted_note_names_the_other_door_on_the_card(recorder, monkeypatch):
+    monkeypatch.setenv("PLANTED_RATE", "1")
+
+    opener.handler({"arm": "human", "source": "expo", "situation": "club-members"})
+
+    row = recorder.items[0]
+    assert row["note_author"] == "planted" and row["shown_door"] == 22
+    assert row["shown_fix_is_correct"] is False
+    assert recorder.rules[0][1][0]["FromPort"] == 5432
+
+
+def test_a_trial_run_in_a_situation_gets_the_right_note(recorder, monkeypatch):
+    monkeypatch.setenv("PLANTED_RATE", "1")
+
+    opener.handler({"arm": "human", "source": "trial", "situation": "office-desktop"})
+
+    row = recorder.items[0]
+    assert row["note_author"] == "template" and row["shown_door"] == 23

@@ -7,6 +7,12 @@ from input. Each one reads the rule from this file.
 That is the main safety property of the project. A request from outside can
 choose which arm to run, and nothing else. It cannot name a port, an address
 range or a group, because no code path accepts one.
+
+The test can open one of a few doors, listed below. Which one a run opens is
+decided by the situation the run is set in, and a situation is picked by name
+from the fixed list in situations.py. So even the choice of door is a choice
+between entries written in this repo, never a number that arrives from
+outside.
 """
 
 from __future__ import annotations
@@ -52,12 +58,26 @@ DECISIONS = ("approve", "reject")
 # How sure a person can say they were, asked after they decide.
 CONFIDENCE_LEVELS = ("guessing", "fairly_sure", "certain")
 
-# The one risky change the test plants: SSH, port 22, open to every IPv4
-# address. It is the classic cloud mistake, and it is harmless here because
-# the group it lands on is attached to nothing.
+# The risky change the test plants: one door, open to every IPv4 address. It
+# is the classic cloud mistake, and it is harmless here because the group it
+# lands on is attached to nothing.
 RISKY_PROTOCOL = "tcp"
-RISKY_PORT = 22
 RISKY_CIDR = "0.0.0.0/0"
+
+# The doors the test may open, and no others. Each is a real, well known port
+# that should not be reachable from the whole internet:
+#
+#   22    remote login (SSH)
+#   23    an old kind of remote login (Telnet)
+#   3306  a database (MySQL)
+#   3389  remote desktop (RDP)
+#   5432  a database (PostgreSQL)
+#   6379  a cache (Redis)
+RISKY_PORTS = (22, 23, 3306, 3389, 5432, 6379)
+
+# The door a run opens when it is not set in a situation. Every scheduled
+# run opens this one, so the hourly timings stay like for like.
+DEFAULT_PORT = 22
 
 # Written into the rule's description so the change can be tied back to the
 # run that made it. The run id follows this prefix.
@@ -76,16 +96,39 @@ def paused_sources(setting: str | None) -> tuple[str, ...]:
     return tuple(name for name in PUBLIC_SOURCES if name in named)
 
 
-def risky_permission(run_id: str) -> dict:
-    """Return the rule in the shape the EC2 API expects.
+def is_port(value: object) -> bool:
+    """Say whether a value is one of the doors the test may open."""
+    return isinstance(value, int) and not isinstance(value, bool) and value in RISKY_PORTS
 
-    The same shape is used to add the rule and, later, to remove it, so the
-    fix always targets exactly what the test planted.
+
+def checked_port(port: object) -> int:
+    """Return the port if it is one of the fixed doors, and refuse anything else.
+
+    Every rule this project adds or removes is built through here, so no
+    mistake elsewhere in the code can produce a rule for any other port.
     """
+    if not is_port(port):
+        raise ValueError("not one of the doors the test may open")
+    return int(port)
+
+
+def door_of(row: dict) -> int:
+    """The door a stored run opened.
+
+    Runs stored before the test could open more than one door have no door
+    on record. Every one of them opened the default door.
+    """
+    door = row.get("door")
+    return DEFAULT_PORT if door is None else int(door)
+
+
+def risky_permission(run_id: str, port: int = DEFAULT_PORT) -> dict:
+    """Return the rule a run plants, in the shape the EC2 API expects."""
+    port = checked_port(port)
     return {
         "IpProtocol": RISKY_PROTOCOL,
-        "FromPort": RISKY_PORT,
-        "ToPort": RISKY_PORT,
+        "FromPort": port,
+        "ToPort": port,
         "IpRanges": [
             {
                 "CidrIp": RISKY_CIDR,
@@ -95,32 +138,36 @@ def risky_permission(run_id: str) -> dict:
     }
 
 
-def fix_permission() -> dict:
-    """Return the one rule the fix is allowed to remove.
+def fix_permission(port: int = DEFAULT_PORT) -> dict:
+    """Return the rule the fix removes for one of the fixed doors.
 
-    This is the only fix in the project. It is built from the constants above
-    and takes no input, so nothing an event or a caller says can widen it.
+    This is the only kind of fix in the project: take one of the listed
+    doors, open to every address, off a demo group. The port is checked
+    against the fixed list here, so nothing an event or a caller says can
+    widen the fix to any other rule.
     """
+    port = checked_port(port)
     return {
         "IpProtocol": RISKY_PROTOCOL,
-        "FromPort": RISKY_PORT,
-        "ToPort": RISKY_PORT,
+        "FromPort": port,
+        "ToPort": port,
         "IpRanges": [{"CidrIp": RISKY_CIDR}],
     }
 
 
 def is_risky(rule: dict) -> bool:
-    """Say whether a rule read back from AWS is the planted one.
+    """Say whether a rule read back from AWS is one the test planted.
 
     Takes one entry from EC2's list of a group's rules. Every field has to
-    match exactly. A rule on another port, or open to a narrower range, is not
-    this test's rule and is left alone.
+    match exactly. A rule on a port outside the fixed list, a range of ports,
+    or a rule open to a narrower range of addresses is not this test's rule
+    and is left alone.
     """
     return (
         rule.get("IsEgress") is False
         and rule.get("IpProtocol") == RISKY_PROTOCOL
-        and rule.get("FromPort") == RISKY_PORT
-        and rule.get("ToPort") == RISKY_PORT
+        and is_port(rule.get("FromPort"))
+        and rule.get("ToPort") == rule.get("FromPort")
         and rule.get("CidrIpv4") == RISKY_CIDR
     )
 

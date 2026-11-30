@@ -4,10 +4,22 @@ Usage
 -----
     .venv/bin/python scripts/trial.py            # 10 runs per arm
     .venv/bin/python scripts/trial.py --per-arm 3
+    .venv/bin/python scripts/trial.py --situation shop-records
+    .venv/bin/python scripts/trial.py --situation all --per-arm 8 --source rehearsal
 
 Every run is started with source "trial" and its row is kept. Runs alternate
 between the two arms so both are spread over the same stretch of time, and
 one run finishes before the next starts.
+
+A run opens door 22 unless --situation names one of the situations in
+src/trust_gap/situations.py. Then it opens that situation's door. "all" goes
+through the list in order, one situation for each numbered run, so eight runs
+per arm open every door the test can open on both arms.
+
+--source rehearsal files the runs as rehearsal instead of trial. They are
+still real and still kept, but they stay out of the trial figures as well as
+the public ones, which is what you want when checking a change and not
+measuring anything.
 
 No person answers the human arm here. The script waits for the run to reach
 "awaiting_approval", pauses for a fixed time, then sends the answer itself,
@@ -26,7 +38,13 @@ import statistics
 import sys
 import time
 
+from pathlib import Path
+
 import boto3
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from trust_gap import situations  # noqa: E402
 
 ARMS = ("auto", "human")
 END_STATES = ("fixed", "timed_out", "error")
@@ -74,6 +92,17 @@ def main() -> int:
     parser.add_argument("--pause", type=float, default=5.0, help="seconds before the scripted answer")
     parser.add_argument("--project", default="trust-gap")
     parser.add_argument("--region", default="us-east-1")
+    parser.add_argument(
+        "--situation",
+        choices=sorted(situations.BY_ID) + ["all"],
+        help="set the runs in this situation, or go through all of them in order",
+    )
+    parser.add_argument(
+        "--source",
+        choices=("trial", "rehearsal"),
+        default="trial",
+        help="what the runs are filed under",
+    )
     args = parser.parse_args()
 
     session = boto3.Session(region_name=args.region)
@@ -85,8 +114,14 @@ def main() -> int:
     answers = 0
 
     for number in range(1, args.per_arm + 1):
+        request = {"source": args.source}
+        if args.situation == "all":
+            request["situation"] = situations.SITUATIONS[(number - 1) % len(situations.SITUATIONS)]["id"]
+        elif args.situation:
+            request["situation"] = args.situation
+
         for arm in ARMS:
-            started = invoke(functions, f"{args.project}-opener", {"arm": arm, "source": "trial"})
+            started = invoke(functions, f"{args.project}-opener", {"arm": arm, **request})
             if started.get("status") != "open":
                 print(f"{arm} {number:>2}: not started, opener said {started}")
                 rows.append({"arm": arm, "status": f"not started: {started.get('status')}"})
@@ -109,9 +144,11 @@ def main() -> int:
             rows.append(row)
             print(
                 f"{arm:<5} {number:>2}: {row.get('status', 'unknown'):<10}"
+                f" door {str(row.get('door', '22')):<5}"
                 f" notice {gap(row, 'opened_at', 'detected_at')}"
                 f"  open to fixed {gap(row, 'opened_at', 'fixed_at')}"
                 f"  {row.get('decision', '')}"
+                f"  {row.get('situation_id', '')}"
             )
             time.sleep(2)
 
