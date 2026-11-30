@@ -12,9 +12,8 @@ once. The other hands a person a note naming the door to close and waits for
 them to sign it or send it back. Some of the notes are wrong on purpose. Every
 run is timed and stored.
 
-On the expo screen the person also gets a card that says what the doors are
-for, and a wrong call has a cost: their door really stays open 15 seconds
-longer.
+The person also gets a card that says what the doors are for, and a wrong
+call has a cost: their door really stays open 15 seconds longer.
 
 Built by Keenen Wilkins for the i.c.stars Cycle 7 Tech Expo, 30 November 2026.
 
@@ -46,8 +45,8 @@ Two things are worth knowing about that picture.
 **The note never changes which door is closed.** Whatever the note says and
 whatever the person answers, the only rule that is ever removed is the one the
 run itself planted, on that one group. A wrong note tests the person. It
-cannot close a wrong door. What a wrong call can change, on the expo screen,
-is when the door is closed. See "A wrong call costs real seconds" below.
+cannot close a wrong door. What a wrong call can change is when the door is
+closed. See "A wrong call costs real seconds" below.
 
 **The model only names a door.** On public runs a model is asked which door
 should be closed. The door it names goes on the note and is scored against the
@@ -76,8 +75,8 @@ A plain run opens door 22, and its note says "I will close door 22" or names
 some other number. That checks whether a person compares two numbers. It does
 not ask for any judgment.
 
-So on the expo screen and the practice screen each run is set in one of eight
-short situations, from `src/trust_gap/situations.py`. A situation is a card:
+So each run a person starts is set in one of eight short situations, from
+`src/trust_gap/situations.py`. A situation is a card:
 what kind of computer this is, which doors it has, what each is for and who
 can reach it. For example:
 
@@ -99,22 +98,19 @@ The number of the open door is the answer to the note. So for these runs it
 is held back until the reveal, in the API and on the screen, where the two
 doors carry a question mark until then.
 
-The play button on the site and the hourly run are never set in a situation.
-They always open door 22.
+The hourly run is never set in a situation. It always opens door 22, so its
+timings stay like for like.
 
 ### A wrong call costs real seconds
 
 A wrong call is signing a wrong note or sending back a right one. In real
 work either mistake leaves the real problem in place until somebody notices.
 
-On the expo screen and the practice screen that is made real. After a right
-call the door is closed at once. After a wrong call the door is left open,
+On every run a person starts, that is made real. After a right call the door
+is closed at once. After a wrong call the door is left open,
 really open on AWS, for 15 more seconds, and then a second run of the decision
 function closes it. The person watches those seconds on the screen, and the
 time stored for the run is the time the door really stood open.
-
-On the site's play button a decision closes the door at once, whichever way
-the call went.
 
 ## What it measures
 
@@ -123,7 +119,7 @@ it is shown, and comes with the number of runs it rests on.
 
 | Measure | What it is |
 |---|---|
-| Seconds open | From the moment AWS confirmed the door was open to the moment AWS confirmed it was closed, for each arm. For a person's run on the expo screen this includes the 15 seconds after a wrong call, because the door really was open for them |
+| Seconds open | From the moment AWS confirmed the door was open to the moment AWS confirmed it was closed, for each arm. For a person's run this includes the 15 seconds after a wrong call, because the door really was open for them |
 | Seconds to notice | From open to the detector seeing it. This is AWS's own delay and applies to both arms |
 | Wrong notes caught and signed | Of the people shown a wrong note, whether planted or named wrongly by the model, how many sent it back and how many signed it |
 | How sure, and how right | For each answer to "how sure are you", right calls out of all calls |
@@ -255,9 +251,9 @@ says nothing about how long a person takes.
 
 - **One person at a time.** There is one door per arm. A second press while a
   run is under way is told the doors are in use.
-- **After a wrong call the door is busy a little longer.** On the expo screen
-  the next person cannot start until a held door has closed, which is up to 15
-  seconds after the answer.
+- **After a wrong call the door is busy a little longer.** The next person
+  cannot start until a held door has closed, which is up to 15 seconds after
+  the answer.
 - **Anyone with the API's address can keep the door busy.** The address is in
   this repo. The lock and the daily ceilings bound what that costs. They do
   not stop the nuisance.
@@ -357,9 +353,9 @@ Three things are off until you switch them on in `terraform.tfvars`. Your
 account also needs access to the model in Amazon Bedrock for the first.
 
 ```hcl
-ai_enabled        = true                    # a model names the door on the note
-situation_sources = ["expo", "rehearsal"]   # these screens play situations
-penalty_sources   = ["expo", "rehearsal"]   # a wrong call here costs 15 real seconds
+ai_enabled        = true                            # a model names the door on the note
+situation_sources = ["site", "expo", "rehearsal"]   # runs from these are set in a situation
+penalty_sources   = ["site", "expo", "rehearsal"]   # a wrong call from these costs 15 real seconds
 ```
 
 With the last two left out, every run is the plain one: door 22, closed the
